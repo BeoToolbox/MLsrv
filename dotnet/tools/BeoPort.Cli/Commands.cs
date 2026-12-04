@@ -1,0 +1,392 @@
+using System.Diagnostics;
+using MLsrv;
+
+/// <summary>
+/// Command table of the CLI and the box: creates the admin (on the first box command), runs commands typed in or
+/// given as arguments and writes the telegram log.
+/// </summary>
+sealed class Commands
+{
+    private sealed record Command(string Name, string[] Aliases, string Args, string Help, bool Box, Action<string[]> Run);
+
+    // Constructor values of TMLserverAdmin (defaults of MLsrvRegistrySettingsRead); changed by /config beoport, effective after /restart.
+    private readonly Dictionary<string, int> config = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Debug"] = 0, ["DebugAll"] = 0, ["UseUSB"] = 1, ["UseGrayBox"] = 1, ["DelayInitialise"] = 500,
+        ["LastLegalAdr"] = 0x29, ["LocalTVavailable"] = 1, ["ForceType2connections"] = 0, ["SystemConfiguration"] = 3,
+        ["InternetSwitch"] = 1, ["OptionsProgramming"] = 0, ["DisablePCNavigator"] = 0, ["FKeyBox"] = 1,
+    };
+
+    private static readonly string[] SourceNames = ["radio", "cd", "atape", "aaux", "nradio", "nmusic", "tv", "vtape", "vtape2", "vaux", "sat", "dvd", "doorcam"];
+
+    private readonly ConsoleUi ui;
+    private readonly List<Command> commands = [];
+    private readonly Stopwatch clock = Stopwatch.StartNew();
+    private TMLserverAdmin? admin;
+    private string logMode = "parsed";
+    private string logFilter = "";
+
+    public Commands(ConsoleUi ui)
+    {
+        this.ui = ui;
+        Add("help", ["?"], "[command]", "Overview, or help on one command", false, Help);
+        Add("exit", ["quit"], "", "Quit", false, _ => Exit = true);
+        Add("clear", [], "", "Clear the log area", false, _ => ui.Clear());
+        Add("wait", [], "<ms>", "Wait (for commands given as arguments)", false, a => Thread.Sleep(Number(a, 0)));
+
+        Add("source", [], "<name>", "Activate a source: " + string.Join(", ", SourceNames), true, a => Activate(Arg(a, 0)));
+        foreach (var name in new[] { "radio", "cd", "aaux", "nmusic", "nradio" })
+            Add(name, [], "", $"Activate source {name}", true, _ => Activate(name));
+        Add("standby", [], "", "Active source to soft standby", true, _ => Box(a => ActiveDevice(a)?.SoftStandby()));
+        Add("alloff", [], "", "All sources to standby", true, _ => Box(a => a.CentralSources.AllHardStandby()));
+        Add("status", [], "", "Active source, activator, busy state, link bits, node address", true, _ => Box(Status));
+        Add("key", [], "<code>", "Key to the active source (hex or decimal)", true, a => { var k = (byte)Number(a, 0); Box(x => ActiveDevice(x)?.SourceControl(k)); });
+        Add("num", [], "<n>", "Number as digit keys to the active source", true, a => { var n = (byte)Number(a, 0); Box(x => ActiveDevice(x)?.SendNumber(n)); });
+
+        Add("vol", [], "+|-|<n>", "Volume", true, a => Sound(a, x => x.VolumeUp(), x => x.VolumeDn(), (x, v) => x.VolumeChange(v)));
+        Add("bass", [], "+|-|<n>", "Bass", true, a => Sound(a, x => x.BassUp(), x => x.BassDn(), (x, v) => x.BassChange(v)));
+        Add("treble", [], "+|-|<n>", "Treble", true, a => Sound(a, x => x.TrebleUp(), x => x.TrebleDn(), (x, v) => x.TrebleChange(v)));
+        Add("balance", [], "+|-|<n>", "Balance", true, a => Sound(a, x => x.BalanceUp(), x => x.BalanceDn(), (x, v) => x.BalanceChange(v)));
+        Add("loudness", [], "on|off", "Loudness", true, a => { var on = OnOff(a, 0); Box(x => x.BOaudio.LoudnessChange(on)); });
+        Add("mute", [], "speaker|hp on|off", "Mute speakers or headphones", true, Mute);
+        Add("sound", [], "", "Request sound values from the device", true, _ => Box(x => x.BOaudio.RequestSound()));
+        Add("powerlink", [], "on|off", "PowerLink power", true, a => { var on = OnOff(a, 0); Box(x => x.BOaudio.SetPowerLinkPower(on)); });
+
+        Add("ir", [], "<hex>", "Inject an IR telegram (4 bytes)", true, a => { var t = Hex(a); Box(x => x.PokeReceiveTGIR(t)); });
+        Add("send", [], "<hex>", "Send an ML telegram", true, a => { var t = Hex(a); Box(x => x.PostOffice.TransmitMLasText(t)); });
+        Add("poke", [], "<hex>", "Simulate ML reception", true, a => { var t = Hex(a); Box(x => x.PokeReceiveTGML(t)); });
+        Add("deviceid", [], "", "Query the box device ID", true, _ => Box(x => x.PostOffice.USBproxy.RequestDeviceID()));
+        Add("clock", [], "", "Request the clock", true, _ => Box(x => x.MLsystem.AutoClock?.RequestClock()));
+
+        Add("config", [], "[beoport|bo <name> <value>]", "Show or change settings: BeoPort and B&O system (see /help config)", false, Config);
+        Add("restart", [], "", "Rebuild the admin with the start values", false, _ => Restart());
+        Add("log", [], "raw|parsed|off|filter <text>|save [file]", "Control the log output", false, LogCommand);
+    }
+
+    /// <summary>/exit was given.</summary>
+    public bool Exit { get; private set; }
+
+    /// <summary>Run one command line ("/" optional); errors go to the log.</summary>
+    public void Execute(string line)
+    {
+        var parts = line.Trim().TrimStart('/').Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0)
+            return;
+        var command = Find(parts[0]);
+        if (command is null)
+        {
+            ui.WriteLine($"Unknown command: {parts[0]} (/help)", "31");
+            return;
+        }
+        try
+        {
+            if (command.Box)
+                EnsureStarted();
+            command.Run(parts[1..]);
+        }
+        catch (Exception ex) when (ex is FormatException or ArgumentException or IndexOutOfRangeException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            ui.WriteLine($"Error: {ex.Message}  ({command.Name} {command.Args})", "31");
+        }
+    }
+
+    /// <summary>Candidates for Tab completion of the word in front of the cursor.</summary>
+    public IEnumerable<string> Complete(string text)
+    {
+        var parts = text.TrimStart().Split(' ');
+        if (parts.Length <= 1)
+            return commands.SelectMany(c => c.Aliases.Prepend(c.Name)).Select(n => "/" + n).Where(n => n.StartsWith("/" + parts[0].TrimStart('/'), StringComparison.OrdinalIgnoreCase));
+        return Find(parts[0])?.Name switch
+        {
+            "source" => SourceNames,
+            "help" => commands.Select(c => c.Name),
+            "config" when parts.Length == 2 => ["beoport", "bo"],
+            "config" when parts.Length == 3 && parts[1].Equals("bo", StringComparison.OrdinalIgnoreCase) => BoValues.Keys,
+            "config" when parts.Length == 3 => ["compat", .. config.Keys],
+            "config" when parts[2].Equals("compat", StringComparison.OrdinalIgnoreCase) => ["on", "off"],
+            "config" when parts[2].Equals("loudness", StringComparison.OrdinalIgnoreCase) => ["on", "off"],
+            "config" => [],
+            "log" => ["raw", "parsed", "off", "filter", "save"],
+            "mute" when parts.Length == 2 => ["speaker", "hp"],
+            "loudness" or "powerlink" or "mute" => ["on", "off"],
+            _ => [],
+        };
+    }
+
+    /// <summary>Start the admin when it is not running yet.</summary>
+    public void EnsureStarted()
+    {
+        if (admin is not null)
+            return;
+        bool B(string name) => config[name] != 0;
+        byte Y(string name) => (byte)config[name];
+        var serverConfig = TMLserverConfig.Load();
+        var settings = new TMLserverSettings();
+        serverConfig.Attach(settings);
+        admin = new TMLserverAdmin(B("Debug"), B("DebugAll"), B("UseUSB"), B("UseGrayBox"), (ushort)config["DelayInitialise"], 1,
+            Y("LastLegalAdr"), B("LocalTVavailable"), B("ForceType2connections"), Y("SystemConfiguration"), Y("InternetSwitch"),
+            Y("OptionsProgramming"), B("DisablePCNavigator"), B("FKeyBox"), settings);
+        admin.CentralSources.OriginalCompatibility = serverConfig.CompatibilityMode;
+        admin.PostOffice.USBproxy.Telegram += Log;
+        admin.PostOffice.OnWarning += (_, code, text) => ui.WriteLine($"WARNING {code}: {text}", "33");
+        admin.PostOffice.OnConnectedChanged += _ => UpdateStatus();
+        admin.PostOffice.OnInitChanged += _ => UpdateStatus();
+        admin.OnThreadException += ex => ui.WriteLine($"Error: {ex.Message}", "31");
+        admin.CentralSources.OnActiveSourceChange += (_, source) =>
+        {
+            ui.WriteLine($"== Source: {(MlSource)source}", "1;35");
+            UpdateStatus();
+        };
+        admin.StartThread();
+        admin.Post(admin.Start);
+        UpdateStatus();
+    }
+
+    /// <summary>Wait until the box thread has processed all commands so far, then stop the admin (at most 400 ms like BeoIpcML).</summary>
+    public void Stop()
+    {
+        if (admin is not { } a)
+            return;
+        using var done = new ManualResetEventSlim();
+        a.Post(done.Set);
+        done.Wait(2000);
+        using var stopped = new ManualResetEventSlim();
+        a.OnStopped += _ => stopped.Set();
+        a.Post(a.Stop);
+        stopped.Wait(400);
+        a.Dispose();
+        admin = null;
+    }
+
+    private void Add(string name, string[] aliases, string args, string help, bool box, Action<string[]> run) =>
+        commands.Add(new Command(name, aliases, args, help, box, run));
+
+    private Command? Find(string name) =>
+        commands.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase) || c.Aliases.Contains(name, StringComparer.OrdinalIgnoreCase));
+
+    private void Box(Action<TMLserverAdmin> action)
+    {
+        var a = admin!;
+        a.Post(() => action(a));
+    }
+
+    private void Help(string[] args)
+    {
+        if (args.Length > 0)
+        {
+            var c = Find(args[0].TrimStart('/')) ?? throw new ArgumentException($"Unknown command: {args[0]}");
+            var aliases = c.Aliases.Length > 0 ? "  (also /" + string.Join(", /", c.Aliases) + ")" : "";
+            ui.WriteLine($"/{c.Name} {c.Args}{aliases}", "1");
+            ui.WriteLine("  " + c.Help);
+            if (c.Name == "config")
+                foreach (var line in ConfigHelp)
+                    ui.WriteLine(line);
+            return;
+        }
+        foreach (var c in commands)
+            ui.WriteLine($"  {("/" + c.Name + " " + c.Args).PadRight(50)} {c.Help}");
+        ui.WriteLine("  Tab completes, ↑/↓ history, Esc clears the line, Ctrl+C quits.", "90");
+    }
+
+    private void Activate(string name)
+    {
+        var index = Array.IndexOf(SourceNames, name.ToLowerInvariant());
+        if (index < 0)
+            throw new ArgumentException($"Unknown source: {name}");
+        Box(a =>
+        {
+            var s = a.CentralSources;
+            TMLgenericDevice? device = index switch
+            {
+                0 => s.Radio, 1 => s.Cd, 2 => s.Atape, 3 => s.Aaux, 4 => s.Nradio, 5 => s.Nmusic, 6 => s.Tv,
+                7 => s.Vtape, 8 => s.Vtape2, 9 => s.Vaux, 10 => s.Sat, 11 => s.Dvd, _ => s.DoorCamera,
+            };
+            if (device is null)
+                ui.WriteLine($"Source {name} does not exist with SystemConfiguration {a.MLsystem.SystemConfiguration}.", "31");
+            else
+                device.Activate(3);
+        });
+    }
+
+    private static TMLgenericDevice? ActiveDevice(TMLserverAdmin a) => a.CentralSources.Devices.FirstOrDefault(d => d.Active);
+
+    private void Status(TMLserverAdmin a)
+    {
+        var s = a.CentralSources;
+        ui.WriteLine($"Box: {(a.PostOffice.Connected ? "connected" : "not connected")}, initialised: {a.PostOffice.Initialised}, Node 0x{a.PostOffice.GetNodeAddress():X2}, Admin-State {a.RunState}");
+        ui.WriteLine($"Source: {(MlSource)s.GetActiveSource()}, Activator 0x{s.GetActivator():X2}, Busy {s.GetBusyState()}, Link-Bits {s.GetLinkBits()}");
+    }
+
+    private void Sound(string[] args, Action<TBOaudio> up, Action<TBOaudio> down, Action<TBOaudio, byte> set)
+    {
+        switch (Arg(args, 0))
+        {
+            case "+": Box(a => up(a.BOaudio)); break;
+            case "-": Box(a => down(a.BOaudio)); break;
+            default: var v = (byte)Number(args, 0); Box(a => set(a.BOaudio, v)); break;
+        }
+    }
+
+    private void Mute(string[] args)
+    {
+        var on = OnOff(args, 1);
+        switch (Arg(args, 0).ToLowerInvariant())
+        {
+            case "speaker": Box(a => a.BOaudio.SetSpeakerMute(on)); break;
+            case "hp": Box(a => a.BOaudio.SetHeadphoneMute(on)); break;
+            default: throw new ArgumentException("speaker or hp expected");
+        }
+    }
+
+    // /config bo: B&O system values (key BeoLink PC): name → value name and default (TBOaudio).
+    private static readonly Dictionary<string, (string Value, int Default)> BoValues = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["volume"] = ("DefaultVolume", 20), ["bass"] = ("DefaultBass", 0), ["treble"] = ("DefaultTreble", 0),
+        ["balance"] = ("DefaultBalance", 0), ["loudness"] = ("DefaultLoudness", 0),
+    };
+
+    private static readonly string[] ConfigHelp =
+    [
+        "  /config                           Show all settings",
+        "  /config beoport <name> <value>    BeoPort settings",
+        "      compat on|off                 behave exactly like the original B&O software",
+        "      UseUSB, SystemConfiguration … start values of BeoPort.Cli",
+        "  /config bo <name> <value>         B&O system settings",
+        "      volume, bass, treble, balance, loudness",
+        "  Changes take effect after /restart.",
+    ];
+
+    private void Config(string[] args)
+    {
+        var serverConfig = TMLserverConfig.Load();
+        var settings = new TMLserverSettings();
+        serverConfig.Attach(settings);
+        if (args.Length == 0)
+        {
+            ui.WriteLine("BeoPort", "1");
+            ui.WriteLine($"  {"compat",-22} {(serverConfig.CompatibilityMode ? "on" : "off")}");
+            foreach (var (key, value) in config)
+                ui.WriteLine($"  {key,-22} {value} (0x{value:X})");
+            ui.WriteLine("B&O system", "1");
+            foreach (var (name, (value, def)) in BoValues)
+            {
+                var current = settings.ValueExists(TMLserverSettings.BeoLinkPC, value) ? settings.ReadInteger(TMLserverSettings.BeoLinkPC, value) : def;
+                ui.WriteLine($"  {name,-22} {(name == "loudness" ? (current != 0 ? "on" : "off") : current)}");
+            }
+            ui.WriteLine("Changes take effect after /restart.", "90");
+            return;
+        }
+        var section = Arg(args, 0).ToLowerInvariant();
+        var setting = Arg(args, 1);
+        if (section == "beoport" && setting.Equals("compat", StringComparison.OrdinalIgnoreCase))
+        {
+            serverConfig.CompatibilityMode = OnOff(args, 2);
+            serverConfig.Save();
+        }
+        else if (section == "beoport" && config.ContainsKey(setting))
+        {
+            var name = config.Keys.First(k => k.Equals(setting, StringComparison.OrdinalIgnoreCase));
+            config[name] = Number(args, 2);
+        }
+        else if (section == "bo" && BoValues.TryGetValue(setting, out var bo))
+            settings.WriteInteger(TMLserverSettings.BeoLinkPC, bo.Value,
+                setting.Equals("loudness", StringComparison.OrdinalIgnoreCase) ? (OnOff(args, 2) ? 1 : 0) : Number(args, 2));
+        else
+            throw new ArgumentException("/config beoport|bo <name> <value>, see /help config");
+        ui.WriteLine($"{section} {setting} = {string.Join(' ', args[2..])}, effective after /restart");
+    }
+
+    private void Restart()
+    {
+        Stop();
+        EnsureStarted();
+        ui.WriteLine("Admin restarted.");
+    }
+
+    private void LogCommand(string[] args)
+    {
+        switch (Arg(args, 0).ToLowerInvariant())
+        {
+            case "raw" or "parsed" or "off":
+                logMode = args[0].ToLowerInvariant();
+                break;
+            case "filter":
+                logFilter = string.Join(' ', args[1..]);
+                ui.WriteLine(logFilter.Length > 0 ? $"Filter: {logFilter}" : "Filter off");
+                break;
+            case "save" when args.Length > 1:
+                ui.File?.Dispose();
+                ui.File = new StreamWriter(args[1], true) { AutoFlush = true };
+                ui.WriteLine($"Logging to {Path.GetFullPath(args[1])}.");
+                break;
+            case "save":
+                ui.File?.Dispose();
+                ui.File = null;
+                ui.WriteLine("Log file closed.");
+                break;
+            default:
+                throw new ArgumentException("raw, parsed, off, filter or save expected");
+        }
+    }
+
+    private void UpdateStatus()
+    {
+        if (admin is not { } a)
+            return;
+        var box = a.PostOffice.Connected ? a.PostOffice.Initialised ? "box ready" : "box connected" : "no box";
+        var compat = a.CentralSources.OriginalCompatibility ? "on" : "off";
+        ui.SetStatus($"BeoPort  │  {box}  │  Source: {(MlSource)a.CentralSources.GetActiveSource()}  │  Log: {logMode}  │  Compat: {compat}  │  /help");
+    }
+
+    private void Log(string direction, byte[] bytes)
+    {
+        if (logMode == "off")
+            return;
+        var text = Convert.ToHexString(bytes);
+        if (logMode == "parsed")
+        {
+            try
+            {
+                var telegram = TBLActiveTG.Parse(bytes);
+                text += $"  {telegram.Service}/{telegram.Object}";
+                if (telegram.Object == UsbObject.Ml && telegram.Service != UsbService.Str)
+                {
+                    var ml = MasterLinkTelegram.Parse(telegram.Data);
+                    text += $"  {ml.Source}>{ml.Destination} {ml.Type} {ml.Source0}/{ml.Source1} Typ 0x{ml.PayloadType:X4} [{Convert.ToHexString(ml.Payload)}]";
+                }
+            }
+            catch (FormatException ex)
+            {
+                text += $"  ?? {ex.Message}";
+            }
+        }
+        var line = $"{direction} {clock.ElapsedMilliseconds,7} ms  {text}";
+        if (logFilter.Length == 0 || line.Contains(logFilter, StringComparison.OrdinalIgnoreCase))
+            ui.WriteLine(line, direction == "TX" ? "36" : "32");
+    }
+
+    private static string Arg(string[] args, int i) => i < args.Length ? args[i] : throw new ArgumentException("Argument missing");
+
+    // Decimal or hex with 0x prefix.
+    private static int Number(string[] args, int i)
+    {
+        var s = Arg(args, i);
+        return s.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? Convert.ToInt32(s[2..], 16) : int.Parse(s);
+    }
+
+    private static bool OnOff(string[] args, int i) => Arg(args, i).ToLowerInvariant() switch
+    {
+        "on" or "1" => true,
+        "off" or "0" => false,
+        _ => throw new ArgumentException("on or off expected"),
+    };
+
+    // Hex bytes with or without spaces into the form "XX XX …" that HexTextToBytes expects.
+    private static string Hex(string[] args)
+    {
+        var digits = string.Concat(args).Replace("-", "");
+        if (digits.Length == 0 || digits.Length % 2 != 0)
+            throw new FormatException("Hex bytes expected, e.g. 0102A0");
+        return string.Join(" ", Enumerable.Range(0, digits.Length / 2).Select(i => digits.Substring(i * 2, 2)));
+    }
+}
