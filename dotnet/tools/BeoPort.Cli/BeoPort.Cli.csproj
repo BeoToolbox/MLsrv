@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\MLsrv\MLsrv.csproj" />
+    <ProjectReference Include="..\..\src\MLsrvControl\MLsrvControl.csproj" />
   </ItemGroup>
 
   <PropertyGroup>

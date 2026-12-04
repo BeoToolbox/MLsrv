@@ -109,7 +109,7 @@ public sealed class TMLcentralSources : TMLServerBaseComponentWithState
     /// false = also accept shorter replacements (from 10 bytes) while an ML source is running, so that the link room
     /// follows a source change at the master.
     /// </summary>
-    public bool OriginalCompatibility { get; set; } = true;
+    public bool OriginalCompatibility { get; set; }
 
     /// <summary>Device is now running or no longer running (event +0x50, sender = device; admin 0x4211e68).</summary>
     public event Action<object>? OnActiveChange;

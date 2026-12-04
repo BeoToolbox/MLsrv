@@ -1,0 +1,79 @@
+# Builds the native (Native AOT) programs for every platform and attaches them to a GitHub release.
+# Runs when a tag v* is pushed (for example v1.0.0), or by hand ("Run workflow") with an existing tag.
+name: Native release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build and attach to
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rid: win-x64,     os: windows-latest }
+          - { rid: win-arm64,   os: windows-11-arm }
+          - { rid: linux-x64,   os: ubuntu-latest }
+          - { rid: linux-arm64, os: ubuntu-24.04-arm }
+          - { rid: osx-arm64,   os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Linux build prerequisites
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+
+      - name: Publish BeoPort.Cli
+        run: dotnet publish dotnetnative/BeoPort.Cli/BeoPort.Cli.csproj -c Release -r ${{ matrix.rid }} -o dotnetnative/out/${{ matrix.rid }}
+
+      - name: Publish MLsrv.Native
+        run: dotnet publish dotnetnative/MLsrv.Native/MLsrv.Native.csproj -c Release -r ${{ matrix.rid }} -o dotnetnative/out/${{ matrix.rid }}-lib
+
+      - name: Package
+        shell: pwsh
+        run: |
+          foreach ($p in @(@("dotnetnative/out/${{ matrix.rid }}", "BeoPort.Cli"), @("dotnetnative/out/${{ matrix.rid }}-lib", "MLsrv.Native"))) {
+            Remove-Item "$($p[0])/*.pdb", "$($p[0])/*.dbg", "$($p[0])/*.dSYM" -Recurse -ErrorAction SilentlyContinue
+            Compress-Archive -Path "$($p[0])/*" -DestinationPath "$($p[1])-${{ matrix.rid }}.zip"
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.rid }}
+          path: "*-${{ matrix.rid }}.zip"
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "Native builds of BeoPort.Cli and MLsrv.Native (C library with mlsrv.h); no .NET runtime needed."
+          gh release upload "$TAG" dist/*.zip --repo "$GITHUB_REPOSITORY" --clobber

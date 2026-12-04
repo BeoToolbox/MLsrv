@@ -1,9 +1,11 @@
 using System.Diagnostics;
 using MLsrv;
+using MLsrvControl;
 
 /// <summary>
 /// Command table of the CLI and the box: creates the admin (on the first box command), runs commands typed in or
-/// given as arguments and writes the telegram log.
+/// given as arguments and writes the telegram log. User commands go through MLsrvControl, developer commands
+/// (/send, /poke, /ir …) directly to MLsrv.
 /// </summary>
 sealed class Commands
 {
@@ -19,10 +21,18 @@ sealed class Commands
 
     private static readonly string[] SourceNames = ["radio", "cd", "atape", "aaux", "nradio", "nmusic", "tv", "vtape", "vtape2", "vaux", "sat", "dvd", "doorcam"];
 
+    // Master Link source numbers of SourceNames, in the same order.
+    private static readonly MlSource[] SourceIds =
+    [
+        MlSource.ATuner1, MlSource.ACd1, MlSource.ATape1, MlSource.AAux1, MlSource.NRadio, MlSource.NMusic, MlSource.VTuner1,
+        MlSource.VTape1, MlSource.VTape2, MlSource.VAux1, MlSource.VSat1, MlSource.VCd1, MlSource.VDoorCamera,
+    ];
+
     private readonly ConsoleUi ui;
     private readonly List<Command> commands = [];
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private TMLserverAdmin? admin;
+    private TMLserverControl? control;
     private string logMode = "parsed";
     private string logFilter = "";
 
@@ -37,17 +47,17 @@ sealed class Commands
         Add("source", [], "<name>", "Activate a source: " + string.Join(", ", SourceNames), true, a => Activate(Arg(a, 0)));
         foreach (var name in new[] { "radio", "cd", "aaux", "nmusic", "nradio" })
             Add(name, [], "", $"Activate source {name}", true, _ => Activate(name));
-        Add("standby", [], "", "Active source to soft standby", true, _ => Box(a => ActiveDevice(a)?.SoftStandby()));
-        Add("alloff", [], "", "All sources to standby", true, _ => Box(a => a.CentralSources.AllHardStandby()));
+        Add("standby", [], "", "Active source to standby", true, _ => control!.Standby());
+        Add("alloff", [], "", "All devices on the Master Link to standby", true, _ => control!.AllStandby());
         Add("status", [], "", "Active source, activator, busy state, link bits, node address", true, _ => Box(Status));
-        Add("key", [], "<code>", "Key to the active source (hex or decimal)", true, a => { var k = (byte)Number(a, 0); Box(x => ActiveDevice(x)?.SourceControl(k)); });
-        Add("num", [], "<n>", "Number as digit keys to the active source", true, a => { var n = (byte)Number(a, 0); Box(x => ActiveDevice(x)?.SendNumber(n)); });
+        Add("key", [], "<code>", "Key to the active source (hex or decimal)", true, a => control!.Key((byte)Number(a, 0)));
+        Add("num", [], "<n>", "Number as digit keys to the active source", true, a => control!.Number((byte)Number(a, 0)));
 
-        Add("vol", [], "+|-|<n>", "Volume", true, a => Sound(a, x => x.VolumeUp(), x => x.VolumeDn(), (x, v) => x.VolumeChange(v)));
-        Add("bass", [], "+|-|<n>", "Bass", true, a => Sound(a, x => x.BassUp(), x => x.BassDn(), (x, v) => x.BassChange(v)));
-        Add("treble", [], "+|-|<n>", "Treble", true, a => Sound(a, x => x.TrebleUp(), x => x.TrebleDn(), (x, v) => x.TrebleChange(v)));
-        Add("balance", [], "+|-|<n>", "Balance", true, a => Sound(a, x => x.BalanceUp(), x => x.BalanceDn(), (x, v) => x.BalanceChange(v)));
-        Add("loudness", [], "on|off", "Loudness", true, a => { var on = OnOff(a, 0); Box(x => x.BOaudio.LoudnessChange(on)); });
+        Add("vol", [], "+|-|<n>", "Volume", true, a => Sound(a, c => c.VolumeUp(), c => c.VolumeDown(), (x, v) => x.VolumeChange(v)));
+        Add("bass", [], "+|-|<n>", "Bass", true, a => Sound(a, c => c.BassUp(), c => c.BassDown(), (x, v) => x.BassChange(v)));
+        Add("treble", [], "+|-|<n>", "Treble", true, a => Sound(a, c => c.TrebleUp(), c => c.TrebleDown(), (x, v) => x.TrebleChange(v)));
+        Add("balance", [], "+|-|<n>", "Balance", true, a => Sound(a, c => c.BalanceRight(), c => c.BalanceLeft(), (x, v) => x.BalanceChange(v)));
+        Add("loudness", [], "on|off", "Loudness", true, a => control!.SetLoudness(OnOff(a, 0)));
         Add("mute", [], "speaker|hp on|off", "Mute speakers or headphones", true, Mute);
         Add("sound", [], "", "Request sound values from the device", true, _ => Box(x => x.BOaudio.RequestSound()));
         Add("powerlink", [], "on|off", "PowerLink power", true, a => { var on = OnOff(a, 0); Box(x => x.BOaudio.SetPowerLinkPower(on)); });
@@ -126,6 +136,7 @@ sealed class Commands
         admin = new TMLserverAdmin(B("Debug"), B("DebugAll"), B("UseUSB"), B("UseGrayBox"), (ushort)config["DelayInitialise"], 1,
             Y("LastLegalAdr"), B("LocalTVavailable"), B("ForceType2connections"), Y("SystemConfiguration"), Y("InternetSwitch"),
             Y("OptionsProgramming"), B("DisablePCNavigator"), B("FKeyBox"), settings);
+        control = new TMLserverControl(admin);
         admin.CentralSources.OriginalCompatibility = serverConfig.CompatibilityMode;
         admin.PostOffice.USBproxy.Telegram += Log;
         admin.PostOffice.OnWarning += (_, code, text) => ui.WriteLine($"WARNING {code}: {text}", "33");
@@ -156,6 +167,7 @@ sealed class Commands
         stopped.Wait(400);
         a.Dispose();
         admin = null;
+        control = null;
     }
 
     private void Add(string name, string[] aliases, string args, string help, bool box, Action<string[]> run) =>
@@ -193,22 +205,9 @@ sealed class Commands
         var index = Array.IndexOf(SourceNames, name.ToLowerInvariant());
         if (index < 0)
             throw new ArgumentException($"Unknown source: {name}");
-        Box(a =>
-        {
-            var s = a.CentralSources;
-            TMLgenericDevice? device = index switch
-            {
-                0 => s.Radio, 1 => s.Cd, 2 => s.Atape, 3 => s.Aaux, 4 => s.Nradio, 5 => s.Nmusic, 6 => s.Tv,
-                7 => s.Vtape, 8 => s.Vtape2, 9 => s.Vaux, 10 => s.Sat, 11 => s.Dvd, _ => s.DoorCamera,
-            };
-            if (device is null)
-                ui.WriteLine($"Source {name} does not exist with SystemConfiguration {a.MLsystem.SystemConfiguration}.", "31");
-            else
-                device.Activate(3);
-        });
+        if (!control!.Play((byte)SourceIds[index]))
+            ui.WriteLine($"Source {name} does not exist with SystemConfiguration {admin!.MLsystem.SystemConfiguration}.", "31");
     }
-
-    private static TMLgenericDevice? ActiveDevice(TMLserverAdmin a) => a.CentralSources.Devices.FirstOrDefault(d => d.Active);
 
     private void Status(TMLserverAdmin a)
     {
@@ -217,12 +216,13 @@ sealed class Commands
         ui.WriteLine($"Source: {(MlSource)s.GetActiveSource()}, Activator 0x{s.GetActivator():X2}, Busy {s.GetBusyState()}, Link-Bits {s.GetLinkBits()}");
     }
 
-    private void Sound(string[] args, Action<TBOaudio> up, Action<TBOaudio> down, Action<TBOaudio, byte> set)
+    // "+" and "-" one step through MLsrvControl; a number sets the value directly in TBOaudio.
+    private void Sound(string[] args, Action<TMLserverControl> up, Action<TMLserverControl> down, Action<TBOaudio, byte> set)
     {
         switch (Arg(args, 0))
         {
-            case "+": Box(a => up(a.BOaudio)); break;
-            case "-": Box(a => down(a.BOaudio)); break;
+            case "+": up(control!); break;
+            case "-": down(control!); break;
             default: var v = (byte)Number(args, 0); Box(a => set(a.BOaudio, v)); break;
         }
     }

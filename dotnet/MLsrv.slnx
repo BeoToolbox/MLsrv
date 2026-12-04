@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/MLsrv/MLsrv.csproj" />
+    <Project Path="src/MLsrvControl/MLsrvControl.csproj" />
   </Folder>
   <Folder Name="/test/">
     <Project Path="test/MLsrv.Tests/MLsrv.Tests.csproj" />

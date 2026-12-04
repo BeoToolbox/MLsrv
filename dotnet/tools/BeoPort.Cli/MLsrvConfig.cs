@@ -1,19 +1,14 @@
 using System.Text.Json;
-using Microsoft.Win32;
-
-namespace MLsrv;
+using System.Text.Json.Serialization;
+using MLsrv;
 
 /// <summary>
-/// Rebuild-specific: configuration file of the hosts (BeoIpcML, BeoPort.Cli, BeoControl); MLsrv itself never uses it.
-/// <see cref="Attach"/> fills <see cref="TMLserverSettings"/> at startup from this file and stores whatever MLsrv writes
-/// there (BeoPort.Cli, BeoControl, all systems). <see cref="AttachRegistry"/> does the same with the Registry as the
-/// original (BeoIpcML together with the original B&amp;O software on Windows).
+/// Rebuild-specific: configuration file of BeoPort.Cli (BeoIpcML reads CompatibilityMode from the same file).
+/// <see cref="Attach"/> fills <see cref="TMLserverSettings"/> at startup from this file and stores whatever MLsrv writes there.
 /// </summary>
 public sealed class TMLserverConfig
 {
     private const string Root = @"Software\Bang & Olufsen\";
-
-    private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
 
     /// <summary>File in ApplicationData (Windows %APPDATA%, Linux ~/.config).</summary>
     public static string FilePath { get; } = Path.Combine(
@@ -32,7 +27,7 @@ public sealed class TMLserverConfig
     {
         if (!File.Exists(FilePath))
             return new TMLserverConfig();
-        var config = JsonSerializer.Deserialize<TMLserverConfig>(File.ReadAllText(FilePath), JsonOpts) ?? new TMLserverConfig();
+        var config = JsonSerializer.Deserialize(File.ReadAllText(FilePath), TMLserverConfigJson.Default.TMLserverConfig) ?? new TMLserverConfig();
         config.Values = new(config.Values ?? [], StringComparer.OrdinalIgnoreCase);
         config.Binaries = new(config.Binaries ?? [], StringComparer.OrdinalIgnoreCase);
         return config;
@@ -42,7 +37,7 @@ public sealed class TMLserverConfig
     {
         Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
         lock (this)
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, JsonOpts));
+            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, TMLserverConfigJson.Default.TMLserverConfig));
     }
 
     /// <summary>Load all values of the keys BeoLink PC and BeoLinkMedia into <paramref name="settings"/> and store its writes.</summary>
@@ -70,40 +65,6 @@ public sealed class TMLserverConfig
         };
     }
 
-    /// <summary>As <see cref="Attach"/>, but with the keys in HKCU as the original.</summary>
-    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    public static void AttachRegistry(TMLserverSettings settings)
-    {
-        foreach (var keyName in new[] { TMLserverSettings.BeoLinkPC, TMLserverSettings.BeoLinkMedia })
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(keyName);
-            if (key is null)
-                continue;
-            foreach (var name in key.GetValueNames())
-            {
-                switch (key.GetValue(name))
-                {
-                    case int value:
-                        settings.Load(keyName, name, value);
-                        break;
-                    case byte[] data:
-                        settings.Load(keyName, name, data);
-                        break;
-                }
-            }
-        }
-        settings.OnWriteInteger += (key, name, value) =>
-        {
-            using var regKey = Registry.CurrentUser.CreateSubKey(key);
-            regKey.SetValue(name, value, RegistryValueKind.DWord);
-        };
-        settings.OnWriteBinary += (key, name, value) =>
-        {
-            using var regKey = Registry.CurrentUser.CreateSubKey(key);
-            regKey.SetValue(name, value, RegistryValueKind.Binary);
-        };
-    }
-
     // "SOFTWARE\Bang & Olufsen\BeoLink PC" → "BeoLink PC".
     private static string Relative(string key)
     {
@@ -111,3 +72,8 @@ public sealed class TMLserverConfig
         return key.StartsWith(Root, StringComparison.OrdinalIgnoreCase) ? key[Root.Length..] : key;
     }
 }
+
+// JSON source generation instead of reflection, so that the CLI also works trimmed and with Native AOT.
+[JsonSerializable(typeof(TMLserverConfig))]
+[JsonSourceGenerationOptions(WriteIndented = true)]
+internal partial class TMLserverConfigJson : JsonSerializerContext;
