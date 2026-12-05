@@ -1,4 +1,4 @@
-# Builds the native (Native AOT) programs for every platform and attaches them to a GitHub release.
+# Builds the native (Native AOT) programs for every platform and the .NET libraries, and attaches them to a GitHub release.
 # Runs when a tag v* is pushed (for example v1.0.0), or by hand ("Run workflow") with an existing tag.
 name: Native release
 
@@ -62,8 +62,31 @@ jobs:
           name: native-${{ matrix.rid }}
           path: "*-${{ matrix.rid }}.zip"
 
+  # The .NET libraries (MLsrv.dll, MLsrvControl.dll, LibUsbDotNet): one zip for every platform, needs .NET 11.
+  dotnet:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+
+      - name: Publish MLsrvControl
+        run: dotnet publish dotnet/src/MLsrvControl/MLsrvControl.csproj -c Release -o out/dotnet
+
+      - name: Package
+        run: cd out/dotnet && rm -f *.pdb && zip -r ../../MLsrv-dotnet.zip .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dotnet-libs
+          path: MLsrv-dotnet.zip
+
   release:
-    needs: build
+    needs: [build, dotnet]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -75,6 +98,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          cat > notes.md <<'EOF'
+          | Download | What it is | Needs .NET |
+          |---|---|---|
+          | `MLsrv-dotnet.zip` | .NET libraries for your own .NET program: `MLsrv.dll` (low level), `MLsrvControl.dll` (high level), LibUsbDotNet. Same zip for every platform. | .NET 11 |
+          | `BeoPort.Cli-<platform>.zip` | Ready-to-run command line program. | no |
+          | `MLsrv.Native-<platform>.zip` | C library with `mlsrv.h`, for programs not written in .NET. | no |
+
+          Platforms: `win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`, `osx-arm64`.
+          EOF
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
-            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "Native builds of BeoPort.Cli and MLsrv.Native (C library with mlsrv.h); no .NET runtime needed."
+            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file notes.md
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
           gh release upload "$TAG" dist/*.zip --repo "$GITHUB_REPOSITORY" --clobber
