@@ -4,7 +4,7 @@ using LibUsbDotNet.WinUsb;
 
 namespace MLsrv;
 
-// Original: unit HWpstOfc (0x41cab48–0x41d0fb0). All methods run in the box thread (see TMLserverAdmin).
+// Original: unit HWpstOfc (0x41cab48–0x41d0fb0). All methods run in the box thread of the host (TMLserverControl in MLsrvControl).
 // Internally the original works with ordinals (tables 0x421a784 service, 0x421a7a8 object); the rebuild uses
 // the codes directly (UsbService/UsbObject), the result on the wire is the same.
 // Not rebuilt: TBLactiveFlash (flashing the box firmware, 0x41d0068 ff.) and TRS232MLproxy (gray box on the
@@ -117,9 +117,6 @@ public sealed class THWpostOffice : TMLServerBaseObject
     /// <summary>Event +0x98: warning (sender, code, text).</summary>
     public event Action<object, int, string>? OnWarning;
 
-    /// <summary>Every telegram passed to <see cref="TransmitRaw"/>, in the USB frame. Rebuild-specific (for tests).</summary>
-    public event Action<byte[]>? OnTransmit;
-
     /// <summary>0x41ccbc8: initialised (USB proxy +0x54, "INITIALISING: READY").</summary>
     public bool Initialised => USBproxy.Initialised;
 
@@ -146,7 +143,6 @@ public sealed class THWpostOffice : TMLServerBaseObject
     /// <summary>VMT +0x14, 0x41cc7bc (name not confirmed in the original): byte 2 (service|object) and data to the USB proxy.</summary>
     public void TransmitRaw(byte serviceObject, byte[] data)
     {
-        OnTransmit?.Invoke(TUSBMLproxy.Frame(serviceObject, data));
         USBproxy.TransmitRaw(serviceObject, data);
     }
 
@@ -557,8 +553,8 @@ public sealed class TUSBMLproxy : TMLServerBaseObject
         WDM?.SetDebugAll(value);
     }
 
-    /// <summary>Frame 60, length, service|object, data, 61 (0x41cf888). Name not confirmed in the original.</summary>
-    public static byte[] Frame(byte serviceObject, byte[] data) => [TBLActiveTG.Start, (byte)(data.Length + 1), serviceObject, .. data, TBLActiveTG.End];
+    // Frame 60, length, service|object, data, 61: part of TransmitRaw (0x41cf888), not a procedure of its own.
+    internal static byte[] Frame(byte serviceObject, byte[] data) => [TBLActiveTG.Start, (byte)(data.Length + 1), serviceObject, .. data, TBLActiveTG.End];
 
     /// <summary>VMT +0x24, 0x41cf888: WR/ML into the queue, everything else immediately to the box.</summary>
     public void TransmitRaw(byte serviceObject, byte[] data)
@@ -1113,7 +1109,7 @@ public sealed class TUSBMLproxy : TMLServerBaseObject
 /// Original: class TMLServerWDM (method table 0x41c5f10, base TMLServerBaseObject; unit not determined) – access
 /// to the box driver with read thread. Deviation (for technical reasons): the original talks to the driver
 /// beopcusb.sys, the rebuild to WinUSB or libusb (LibUsbDotNet); the read thread is replaced by <see cref="Poll"/> in
-/// the box thread. Only the interface used by TUSBMLproxy is rebuilt.
+/// the box thread of the host (see TUSBMLproxy.Poll). Only the interface used by TUSBMLproxy is rebuilt.
 /// </summary>
 public sealed class TMLServerWDM : TMLServerBaseObject
 {
@@ -1166,7 +1162,7 @@ public sealed class TMLServerWDM : TMLServerBaseObject
     }
 
     /// <summary>Read one USB packet (at most 9 bytes) and report it; on a read error the device counts as removed. Rebuild-specific.</summary>
-    public void Poll(int timeoutMs)
+    internal void Poll(int timeoutMs)
     {
         if (reader is null)
             return;
@@ -1207,42 +1203,8 @@ public sealed class TMLServerWDM : TMLServerBaseObject
 /// "TransmitBLActiveTGasText", not confirmed as a type in the original.
 /// The length byte is total length − 3.
 /// </summary>
-public sealed record TBLActiveTG(UsbService Service, UsbObject Object, byte[] Data)
+internal sealed record TBLActiveTG(UsbService Service, UsbObject Object, byte[] Data)
 {
     public const byte Start = 0x60;
     public const byte End = 0x61;
-
-    public byte[] ToBytes()
-    {
-        if (Data.Length > 254)
-            throw new InvalidOperationException($"Nutzdaten zu lang: {Data.Length}");
-
-        var bytes = new byte[Data.Length + 4];
-        bytes[0] = Start;
-        bytes[1] = (byte)(Data.Length + 1);
-        bytes[2] = (byte)((byte)Service | (byte)Object);
-        Data.CopyTo(bytes, 3);
-        bytes[^1] = End;
-        return bytes;
-    }
-
-    public static TBLActiveTG Parse(ReadOnlySpan<byte> bytes)
-    {
-        if (bytes.Length < 4)
-            throw new FormatException($"Bad USB Telegram Size: {bytes.Length}");
-        if (bytes[0] != Start || bytes[^1] != End)
-            throw new FormatException($"Bad USB Telegram Header: 0x{bytes[0]:X2}/0x{bytes[^1]:X2}");
-        if (bytes[1] != bytes.Length - 3)
-            throw new FormatException($"Bad USB Telegram Data Size: {bytes[1]}");
-
-        var service = (UsbService)(bytes[2] & 0xE0);
-        if (!Enum.IsDefined(service))
-            throw new FormatException($"Bad Telegram Service: 0x{(byte)service:X2}");
-
-        var obj = (UsbObject)(bytes[2] & 0x1F);
-        if (!Enum.IsDefined(obj))
-            throw new FormatException($"Bad Telegram Object: 0x{(byte)obj:X2}");
-
-        return new TBLActiveTG(service, obj, bytes[3..^1].ToArray());
-    }
 }

@@ -311,24 +311,19 @@ public class TPCgenericDevice : TMLServerBaseComponent
     }
 
     /// <summary>VMT +0x6c, 0x41daf08 (name not confirmed in the original): system status (0x82) to <paramref name="destination"/>.</summary>
-    public void SendPriSystemStatus(byte destination) =>
-        system.SendMl(PriSystemStatusTelegram(destination, MasterNode, Audio, Source, Position, State, TimeValue));
-
-    /// <summary>Telegram of <see cref="SendPriSystemStatus"/> (22 bytes). Name not confirmed in the original.</summary>
-    public static byte[] PriSystemStatusTelegram(byte destination, byte sender, bool audio, byte source, byte position,
-        byte state, ushort time) =>
-        MasterLinkTelegram.Finish([destination, sender, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, (byte)MlPayload.PriSystemStatus, 0x0A, (byte)(audio ? 1 : 2), 0x06,
-            source, position, state, 0x00, 0x00, 0x00, (byte)(time >> 8), (byte)time, 0x01]);
+    public void SendPriSystemStatus(byte destination)
+    {
+        // 22 bytes.
+        byte[] t = [destination, MasterNode, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, (byte)MlPayload.PriSystemStatus, 0x0A, (byte)(Audio ? 1 : 2), 0x06,
+            Source, Position, State, 0x00, 0x00, 0x00, (byte)(TimeValue >> 8), (byte)TimeValue, 0x01];
+        system.SendMl([.. t, (byte)t.Sum(b => b), 0x00]);
+    }
 
     /// <summary>
     /// VMT +0x70, 0x41dafc4 (name not confirmed in the original): SOURCE_STATUS (0x87, subtype 4) to ALL_SOURCE_USERS (0x83).
     /// Kind 0: 43 bytes, kind 1: 38 bytes "free", kind 2: 38 bytes with mask 0x0028; other kind: 43 bytes header only, no checksum.
     /// </summary>
-    public void SendSourceStatus(byte kind, byte a, byte p4, byte p5, byte p6) =>
-        system.SendMl(SourceStatusTelegram(kind, a, p4, p5, p6));
-
-    /// <summary>Telegram of <see cref="SendSourceStatus"/>. Name not confirmed in the original.</summary>
-    public byte[] SourceStatusTelegram(byte kind, byte a, byte p4, byte p5, byte p6)
+    public void SendSourceStatus(byte kind, byte a, byte p4, byte p5, byte p6)
     {
         var t = new byte[0x2B];
         t[0] = (byte)MlNode.AllSourceUsers;
@@ -365,7 +360,7 @@ public class TPCgenericDevice : TMLServerBaseComponent
                 t[0x28] = p6;
                 t[0x29] = Sum(t, 0x29);
                 t[0x2A] = 0;
-                return t;
+                break;
             case 1:
                 Array.Resize(ref t, 0x26);
                 t[0x0B] = 1;
@@ -381,7 +376,7 @@ public class TPCgenericDevice : TMLServerBaseComponent
                 t[0x23] = p4;
                 t[0x24] = Sum(t, 0x24);
                 t[0x25] = 0;
-                return t;
+                break;
             case 2:
                 Array.Resize(ref t, 0x26);
                 t[0x0B] = 1;
@@ -401,10 +396,11 @@ public class TPCgenericDevice : TMLServerBaseComponent
                 t[0x23] = p4;
                 t[0x24] = Sum(t, 0x24);
                 t[0x25] = 0;
-                return t;
+                break;
             default:
-                return t;
+                break;
         }
+        system.SendMl(t);
     }
 
     // Common part of kinds 0 and 2: time, position, state, audio or navigator state.
@@ -432,15 +428,6 @@ public class TPCgenericDevice : TMLServerBaseComponent
     /// <see cref="TextTwice"/> a second time with byte 11 = 2.
     /// </summary>
     public void SendAsciiStatus()
-    {
-        var (first, second) = AsciiStatusTelegrams();
-        system.SendMl(first);
-        if (second is not null)
-            system.SendMl(second);
-    }
-
-    /// <summary>Telegrams of <see cref="SendAsciiStatus"/>. Name not confirmed in the original.</summary>
-    public (byte[] First, byte[]? Second) AsciiStatusTelegrams()
     {
         string text;
         int n;
@@ -474,12 +461,13 @@ public class TPCgenericDevice : TMLServerBaseComponent
             t[0x0F + i] = (byte)text[i];
         t[n + 0x0F] = Sum(t, n + 0x0F);
         t[n + 0x10] = 0;
+        system.SendMl(t);
         if (!TextTwice)
-            return (t, null);
+            return;
         var second = (byte[])t.Clone();
         second[0x0B] = 2;
         second[n + 0x0F] = (byte)(second[n + 0x0F] + 1);
-        return (t, second);
+        system.SendMl(second);
     }
 
     /// <summary>
@@ -700,8 +688,9 @@ public class TPCgenericDevice : TMLServerBaseComponent
     /// <summary>0x41dbbdc (name not confirmed in the original): navigator status (0x10) to the video master, then reset the state.</summary>
     public void SendNavigatorStatus()
     {
-        system.SendMl(MasterLinkTelegram.Finish([(byte)MlNode.Vm, MasterNode, 0x01, (byte)MlTelegramType.Status, 0x00, (byte)MlSource.VPc1, 0x00, 0x10, 0x05, 0x05, 0x02, 0x00,
-            0x01, 0x01, (byte)NavigatorState]));
+        byte[] t = [(byte)MlNode.Vm, MasterNode, 0x01, (byte)MlTelegramType.Status, 0x00, (byte)MlSource.VPc1, 0x00, 0x10, 0x05, 0x05, 0x02, 0x00,
+            0x01, 0x01, (byte)NavigatorState];
+        system.SendMl([.. t, (byte)t.Sum(b => b), 0x00]);
         NavStateEvent(0xFF);
     }
 

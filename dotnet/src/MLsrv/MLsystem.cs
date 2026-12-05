@@ -2,9 +2,9 @@ using System.Diagnostics;
 
 namespace MLsrv;
 
-// Original: unit MLsystem. All methods run in the box thread (see TMLserverAdmin); none of them waits. Sequences
+// Original: unit MLsystem. All methods run in the box thread of the host (TMLserverControl in MLsrvControl); none of them waits. Sequences
 // run via the state stack (TMLserverStateStack), responses arrive via TGprocess, wait times via TTimer.
-// As in the original, telegrams are handed to the box with checksum and trailing 00 (MasterLinkTelegram.Finish).
+// As in the original, telegrams are handed to the box with checksum and trailing 00 (each sender computes them).
 // Received telegrams (tg) count from the destination byte, without checksum. Length checks when reading are
 // rebuild-specific: the original reads without checking (even beyond the end); the result there is then random.
 
@@ -122,12 +122,11 @@ public sealed class TMLsystem
     /// +0x40, 0x41d2040 (name not confirmed in the original): IR_SIMUL_LOW (payload 0x20) from V_PC1 (0x47) to
     /// <paramref name="destination"/>; bit 7 in byte 11 with <paramref name="flag"/>.
     /// </summary>
-    public void SendIRsimul(byte destination, byte source, byte code, byte x, bool flag) =>
-        SendMl(IRsimulTelegram(destination, source, code, x, flag));
-
-    /// <summary>Telegram of <see cref="SendIRsimul"/>. Name not confirmed in the original.</summary>
-    public static byte[] IRsimulTelegram(byte destination, byte source, byte code, byte x, bool flag) =>
-        MasterLinkTelegram.Finish([destination, source, 0x01, (byte)MlTelegramType.CommandA, 0x00, (byte)MlSource.VPc1, 0x00, (byte)MlPayload.IrSimulLow, 0x05, 0x02, (byte)(flag ? 0x80 : 0x00), code, 0xFF, 0xFF, x]);
+    public void SendIRsimul(byte destination, byte source, byte code, byte x, bool flag)
+    {
+        byte[] t = [destination, source, 0x01, (byte)MlTelegramType.CommandA, 0x00, (byte)MlSource.VPc1, 0x00, (byte)MlPayload.IrSimulLow, 0x05, 0x02, (byte)(flag ? 0x80 : 0x00), code, 0xFF, 0xFF, x];
+        SendMl([.. t, (byte)t.Sum(b => b), 0x00]);
+    }
 
     /// <summary>+0x44, 0x41d2020 (name from "WARNING: "): to PostOffice.Warning.</summary>
     public void Warning(object sender, int code, string text) => PostOffice.Warning(sender, code, text);
@@ -243,13 +242,10 @@ public sealed class TMasterExist
     public void SendProductInfo()
     {
         Trace.WriteLine("Her sendes PRODUCT_INFO_COMMAND-telegram");
-        system.SendMl(ProductInfoTelegram(system.Node));
+        byte[] t = [(byte)MlNode.Vm, system.Node, 0x01, (byte)MlTelegramType.CommandB, 0x00, 0x00, 0x00, (byte)MlPayload.MasterPresent, 0x01, 0x17, 0x01];
+        system.SendMl([.. t, (byte)t.Sum(b => b), 0x00]);
         timer.Enabled = true;
     }
-
-    /// <summary>Telegram of <see cref="SendProductInfo"/>. Name not confirmed in the original.</summary>
-    public static byte[] ProductInfoTelegram(byte node) =>
-        MasterLinkTelegram.Finish([(byte)MlNode.Vm, node, 0x01, (byte)MlTelegramType.CommandB, 0x00, 0x00, 0x00, (byte)MlPayload.MasterPresent, 0x01, 0x17, 0x01]);
 
     // 0x41d2528.
     private void OnTimer()
@@ -371,20 +367,16 @@ public sealed class TMasterExistQuery
         timer.Enabled = true;
     }
 
-    // 0x41d2648.
-    private void SendQuery() => system.SendMl(Telegram(Destination, system.Node, system.SystemConfiguration));
-
-    /// <summary>
-    /// Telegram of the query (0x41d2648, name not confirmed in the original): sender for SystemConfiguration 1, 3, 7 the
-    /// own node, for 2 0xC0, otherwise 0xC1; bytes 10 and 11 according to SystemConfiguration.
-    /// </summary>
-    public static byte[] Telegram(byte destination, byte node, int systemConfiguration)
+    // 0x41d2648 (name not confirmed in the original): query; sender for SystemConfiguration 1, 3, 7 the own node, for 2
+    // 0xC0, otherwise 0xC1; bytes 10 and 11 according to SystemConfiguration.
+    private void SendQuery()
     {
+        var systemConfiguration = system.SystemConfiguration;
         var sender = systemConfiguration switch
         {
             2 => (byte)MlNode.Vm,
             4 or 5 or 6 or 8 => (byte)MlNode.Am,
-            _ => node,
+            _ => system.Node,
         };
         byte tt = systemConfiguration switch
         {
@@ -394,7 +386,8 @@ public sealed class TMasterExistQuery
             _ => 0x0A,
         };
         byte nn = (byte)(systemConfiguration == 5 ? 0x02 : 0x01);
-        return MasterLinkTelegram.Finish([destination, sender, 0x01, (byte)MlTelegramType.CommandB, 0x00, 0x00, 0x00, (byte)MlPayload.MasterPresent, 0x03, 0x04, tt, nn, 0x00]);
+        byte[] t = [Destination, sender, 0x01, (byte)MlTelegramType.CommandB, 0x00, 0x00, 0x00, (byte)MlPayload.MasterPresent, 0x03, 0x04, tt, nn, 0x00];
+        system.SendMl([.. t, (byte)t.Sum(b => b), 0x00]);
     }
 
     // 0x41d2880.
@@ -450,20 +443,17 @@ public sealed class TMasterExistServe
         }
     }
 
-    // 0x41d29bc.
-    private void SendAnswer(byte destination, byte sender) =>
-        system.SendMl(AnswerTelegram(destination, sender, system.SystemConfiguration));
-
-    /// <summary>Response (0x41d29bc, name not confirmed in the original): as AM <c>01 01 (01 for Conf 4/5/6/8)</c>, otherwise <c>02 01 01</c>.</summary>
-    public static byte[] AnswerTelegram(byte destination, byte sender, int systemConfiguration)
+    // 0x41d29bc (name not confirmed in the original): response as AM <c>01 01 (01 for Conf 4/5/6/8)</c>, otherwise <c>02 01 01</c>.
+    private void SendAnswer(byte destination, byte sender)
     {
         byte x = 0x02, y = 0x01, z = 0x01;
         if (sender == (byte)MlNode.Am)
         {
             x = 0x01;
-            z = (byte)(systemConfiguration is 4 or 5 or 6 or 8 ? 0x01 : 0x00);
+            z = (byte)(system.SystemConfiguration is 4 or 5 or 6 or 8 ? 0x01 : 0x00);
         }
-        return MasterLinkTelegram.Finish([destination, sender, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, (byte)MlPayload.MasterPresent, 0x03, 0x04, x, y, z, 0x00]);
+        byte[] t = [destination, sender, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, (byte)MlPayload.MasterPresent, 0x03, 0x04, x, y, z, 0x00];
+        system.SendMl([.. t, (byte)t.Sum(b => b), 0x00]);
     }
 }
 
@@ -502,12 +492,18 @@ public sealed class TMasterExistSL
     }
 
     /// <summary>0x41d2a50. Name not confirmed in the original.</summary>
-    public static byte[] Answer96aTelegram(byte destination, byte sender) =>
-        MasterLinkTelegram.Finish([destination, sender, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, 0x96, 0x03, 0x02, 0x01, 0x07, 0xFE]);
+    public static byte[] Answer96aTelegram(byte destination, byte sender)
+    {
+        byte[] t = [destination, sender, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, 0x96, 0x03, 0x02, 0x01, 0x07, 0xFE];
+        return [.. t, (byte)t.Sum(b => b), 0x00];
+    }
 
     /// <summary>0x41d2abc. Name not confirmed in the original.</summary>
-    public static byte[] Answer96bTelegram(byte destination, byte sender) =>
-        MasterLinkTelegram.Finish([destination, sender, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, 0x96, 0x06, 0x04, 0x11, 0x35, 0x00, 0x00, 0x00, 0x10]);
+    public static byte[] Answer96bTelegram(byte destination, byte sender)
+    {
+        byte[] t = [destination, sender, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, 0x96, 0x06, 0x04, 0x11, 0x35, 0x00, 0x00, 0x00, 0x10];
+        return [.. t, (byte)t.Sum(b => b), 0x00];
+    }
 }
 
 /// <summary>
@@ -776,12 +772,18 @@ public sealed class TFunctionKey
     }
 
     // 0x41d3560.
-    private void SendLockCmd(byte destination, byte type, byte sub) =>
-        system.SendMl(MasterLinkTelegram.Finish([destination, system.Node, 0x01, type, 0x00, 0x00, 0x00, 0x5C, 0x01, sub, 0x01]));
+    private void SendLockCmd(byte destination, byte type, byte sub)
+    {
+        byte[] t = [destination, system.Node, 0x01, type, 0x00, 0x00, 0x00, 0x5C, 0x01, sub, 0x01];
+        system.SendMl([.. t, (byte)t.Sum(b => b), 0x00]);
+    }
 
     // 0x41d35d4.
-    private void SendLockStatus(byte destination, bool granted) =>
-        system.SendMl(MasterLinkTelegram.Finish([destination, system.Node, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, 0x5C, 0x01, (byte)(granted ? 0x02 : 0x03), 0x01]));
+    private void SendLockStatus(byte destination, bool granted)
+    {
+        byte[] t = [destination, system.Node, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, 0x5C, 0x01, (byte)(granted ? 0x02 : 0x03), 0x01];
+        system.SendMl([.. t, (byte)t.Sum(b => b), 0x00]);
+    }
 
     // 0x41d364c.
     private void DoOnChange() => OnChange?.Invoke(this);
@@ -911,7 +913,8 @@ public sealed class TAudioLinkLogQuery
             4 or 5 or 6 or 8 => (byte)MlNode.Am,
             _ => node,
         };
-        return MasterLinkTelegram.Finish([destination, sender, 0x01, (byte)MlTelegramType.CommandB, 0x00, 0x00, 0x00, (byte)MlPayload.AudioLinkLog, 0x00, 0x01]);
+        byte[] t = [destination, sender, 0x01, (byte)MlTelegramType.CommandB, 0x00, 0x00, 0x00, (byte)MlPayload.AudioLinkLog, 0x00, 0x01];
+        return [.. t, (byte)t.Sum(b => b), 0x00];
     }
 
     // 0x41d3eb4.
@@ -1081,22 +1084,21 @@ public sealed class TAudioLinkLogServe
     /// <summary>0x41d4260.</summary>
     public void Suspend() => Suspended = true;
 
-    // 0x41d4468.
-    private void SendStatus(byte destination, byte sender) =>
-        system.SendMl(StatusTelegram(destination, sender, Source, RecordLock));
-
-    /// <summary>LinkLog status (0x41d4468, name not confirmed in the original): without source empty, otherwise with RecordLock and source.</summary>
-    public static byte[] StatusTelegram(byte destination, byte sender, byte source, bool recordLock) =>
-        source == 0
-            ? MasterLinkTelegram.Finish([destination, sender, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, (byte)MlPayload.AudioLinkLog, 0x00, 0x04])
-            : MasterLinkTelegram.Finish([destination, sender, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, (byte)MlPayload.AudioLinkLog, 0x04, 0x06, 0x02, 0x01, (byte)(recordLock ? 1 : 0), source]);
+    // 0x41d4468 (name not confirmed in the original): LinkLog status, without source empty, otherwise with RecordLock and source.
+    private void SendStatus(byte destination, byte sender)
+    {
+        byte[] t = Source == 0
+            ? [destination, sender, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, (byte)MlPayload.AudioLinkLog, 0x00, 0x04]
+            : [destination, sender, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, (byte)MlPayload.AudioLinkLog, 0x04, 0x06, 0x02, 0x01, (byte)(RecordLock ? 1 : 0), Source];
+        system.SendMl([.. t, (byte)t.Sum(b => b), 0x00]);
+    }
 
     // 0x41d45fc: sign off listeners (payload 0x1C).
     private void SendDisconnect(byte destination, byte sender)
     {
         List<byte> tg = [destination, sender, 0x01, (byte)MlTelegramType.CommandA, 0x00, 0x00, 0x00, 0x1C, (byte)(listeners.Count + 1), 0x01, 0x01];
         tg.AddRange(listeners.Select(l => (byte)l));
-        system.SendMl(MasterLinkTelegram.Finish([.. tg]));
+        system.SendMl([.. tg, (byte)tg.Sum(b => b), 0x00]);
     }
 
     // 0x41d4040.
@@ -1214,8 +1216,11 @@ public sealed class TStandby : TMLServerBaseComponentWithState
     };
 
     /// <summary>Telegram "Standby to all" (0x41d4b80): broadcast to 0x80, payload 0x11. Name not confirmed in the original.</summary>
-    public static byte[] Telegram(byte sender) =>
-        MasterLinkTelegram.Finish([(byte)MlNode.All, sender, 0x01, (byte)MlTelegramType.CommandA, 0x00, 0x00, 0x00, (byte)MlPayload.StandbyHard, 0x00, 0x01]);
+    public static byte[] Telegram(byte sender)
+    {
+        byte[] t = [(byte)MlNode.All, sender, 0x01, (byte)MlTelegramType.CommandA, 0x00, 0x00, 0x00, (byte)MlPayload.StandbyHard, 0x00, 0x01];
+        return [.. t, (byte)t.Sum(b => b), 0x00];
+    }
 }
 
 /// <summary>
@@ -1272,22 +1277,17 @@ public sealed class TAutoClock : TMLServerBaseComponent
     /// <summary>+0x5c, 0x41d5174 (name not confirmed in the original; caller not found): request the time from the video master.</summary>
     public void RequestClock() => SendClockRequest((byte)MlNode.Vm);
 
-    // 0x41d4d78: send and remember the time (local time, BCD).
+    // 0x41d4d78: send and remember the time (local time). Values as BCD; year as in the code as BCD(year div 10)
+    // truncated to one byte (2026 → 0x42).
     private void SendClock(byte destination, byte sender)
     {
         var now = DateTime.Now;
         RememberTime(now);
         Trace.WriteLine("Dato:::::" + now);
-        system.SendMl(ClockTelegram(destination, sender, now, priority));
+        byte[] t = [destination, sender, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, 0x40, 0x0B, 0x0B, 0x0A, 0x00, 0x03,
+            Bcd(now.Hour), Bcd(now.Minute), Bcd(now.Second), 0x00, Bcd(now.Day), Bcd(now.Month), Bcd(now.Year / 10), priority];
+        system.SendMl([.. t, (byte)t.Sum(b => b), 0x00]);
     }
-
-    /// <summary>
-    /// Clock telegram (0x41d4d78, name not confirmed in the original). Values as BCD; year as in the code as BCD(year div 10)
-    /// truncated to one byte (2026 → 0x42).
-    /// </summary>
-    public static byte[] ClockTelegram(byte destination, byte sender, DateTime time, byte priority) =>
-        MasterLinkTelegram.Finish([destination, sender, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, 0x40, 0x0B, 0x0B, 0x0A, 0x00, 0x03,
-            Bcd(time.Hour), Bcd(time.Minute), Bcd(time.Second), 0x00, Bcd(time.Day), Bcd(time.Month), Bcd(time.Year / 10), priority]);
 
     // 0x41d4f54.
     private static byte Bcd(int value) => (byte)((value / 10 << 4) + value % 10);
@@ -1296,7 +1296,8 @@ public sealed class TAutoClock : TMLServerBaseComponent
     private void SendClockRequest(byte sender)
     {
         RememberTime(DateTime.Now);
-        system.SendMl(MasterLinkTelegram.Finish([(byte)MlNode.All, sender, 0x01, (byte)MlTelegramType.CommandB, 0x00, 0x00, 0x00, 0x40, 0x00, 0x10]));
+        byte[] t = [(byte)MlNode.All, sender, 0x01, (byte)MlTelegramType.CommandB, 0x00, 0x00, 0x00, 0x40, 0x00, 0x10];
+        system.SendMl([.. t, (byte)t.Sum(b => b), 0x00]);
     }
 
     // Remember local time as FILETIME (SystemTimeToFileTime on GetLocalTime, milliseconds) and GetTickCount.

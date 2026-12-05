@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 
 namespace MLsrv;
@@ -108,17 +107,15 @@ public sealed class TMLserverSettings
 /// size 0xE0) – owns post office, state stack, MLsystem, ML sources, PC sources, sound and PL messages,
 /// wires their events, distributes IR and ML telegrams, switches the box audio (audio switch) and starts/stops via
 /// PostOffice.Initialised (state +0x68).
-/// Rebuild (approved deviation): everything runs in the box thread (<see cref="StartThread"/>); commands from other
-/// threads come via <see cref="Post"/>. The timers (TTimer) also expire there and the box is read there.
+/// Rebuild: MLsrv has no thread of its own; as the message loop of the EXE in the original, the host drives it
+/// (TTimer.ProcessTimers, TUSBMLproxy.Poll) and calls all methods in that one thread (MLsrvControl).
 /// </summary>
 public sealed class TMLserverAdmin : TMLServerBaseComponentWithState, IDisposable
 {
     /// <summary>Values of state +0x68. Names not confirmed in the original.</summary>
     public const byte cAdminStarting = 0, cAdminRunning = 1, cAdminStopping = 2, cAdminStopped = 3;
 
-    private readonly BlockingCollection<Action> commands = new();
     private readonly TMLserverSettings registry;
-    private Thread? thread;
 
     private readonly TTimer delayUnitialiseTimer;   // +0x5c
     private readonly TTimer stateTimer;             // +0x60
@@ -317,9 +314,6 @@ public sealed class TMLserverAdmin : TMLServerBaseComponentWithState, IDisposabl
     /// <summary>Forwarding of TMLcentralSources +0x78 (Standby) (event +0xd8).</summary>
     public event Action<object>? OnStandby;
 
-    /// <summary>Exception in a command of the box thread. Rebuild-specific (VCL displays it in the original).</summary>
-    public event Action<Exception>? OnThreadException;
-
     // ---- Debug ----
 
     /// <summary>VMT +0x30, 0x4210398: also post office, TPCsources and TMLcentralSources.</summary>
@@ -344,62 +338,8 @@ public sealed class TMLserverAdmin : TMLServerBaseComponentWithState, IDisposabl
             DebugOut(text);
     }
 
-    // ---- Box thread (rebuild-specific) ----
-
-    /// <summary>Start the box thread. Rebuild-specific.</summary>
-    public void StartThread()
-    {
-        thread = new Thread(Run) { IsBackground = true, Name = "MLserverAdmin" };
-        thread.Start();
-    }
-
-    /// <summary>Put a command into the box queue; callable from any thread. Rebuild-specific.</summary>
-    public void Post(Action command) => commands.Add(command);
-
-    /// <summary>
-    /// A call must go through the box thread: the thread is already running and the caller is a different one.
-    /// Before StartThread there is only one thread (as in the original). Rebuild-specific.
-    /// </summary>
-    public bool InvokeRequired => thread is not null && Thread.CurrentThread != thread;
-
-    /// <summary>End the thread, then like destructor 0x421029c free the post office (close the box).</summary>
-    public void Dispose()
-    {
-        commands.CompleteAdding();
-        thread?.Join();
-        PostOffice.Destroy();
-    }
-
-    private void Run()
-    {
-        while (!commands.IsCompleted)
-            ProcessMessages(50);
-    }
-
-    // Process commands, timers and box once; wait at most maxWait ms (Application.ProcessMessages).
-    private void ProcessMessages(int maxWait)
-    {
-        try
-        {
-            while (commands.TryTake(out var command))
-                command();
-            var now = Environment.TickCount64;
-            TTimer.ProcessTimers(now);
-            var wait = (int)(TTimer.NextDue is { } due ? Math.Clamp(due - now, 1, maxWait) : maxWait);
-            if (PostOffice.Connected)
-                PostOffice.USBproxy.Poll(wait);
-            else if (commands.TryTake(out var next, wait))
-                next();
-        }
-        catch (InvalidOperationException) when (commands.IsCompleted)
-        {
-        }
-        catch (Exception ex)
-        {
-            Trace.WriteLine("TMLserverAdmin: " + ex);
-            OnThreadException?.Invoke(ex);
-        }
-    }
+    /// <summary>Like destructor 0x421029c free the post office (close the box).</summary>
+    public void Dispose() => PostOffice.Destroy();
 
     // ---- Start/Stop ----
 
@@ -729,7 +669,18 @@ public sealed class TMLserverAdmin : TMLServerBaseComponentWithState, IDisposabl
                 CentralSources.AllHardStandby();
                 var end = Environment.TickCount64 + 1000;
                 while (Environment.TickCount64 < end)
-                    ProcessMessages((int)Math.Max(1, end - Environment.TickCount64));
+                {
+                    // Application.ProcessMessages. Rebuild: timers and box only; commands of the host wait until WndProc returns.
+                    var now = Environment.TickCount64;
+                    TTimer.ProcessTimers(now);
+                    var wait = (int)Math.Max(1, end - now);
+                    if (TTimer.NextDue is { } due)
+                        wait = (int)Math.Clamp(due - now, 1, wait);
+                    if (PostOffice.Connected)
+                        PostOffice.USBproxy.Poll(wait);
+                    else
+                        Thread.Sleep(wait);
+                }
                 return 1;
             case 0x218:
                 DebugOut("WM_POWERBROADCAST");
@@ -863,12 +814,9 @@ public sealed class TMLserverAdmin : TMLServerBaseComponentWithState, IDisposabl
             2 => (byte)MlNode.Vm,
             _ => MLsystem.Node,
         };
-        MLsystem.SendMl(ProgramStatusTelegram(destination, sender));
+        byte[] t = [destination, sender, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, (byte)MlPayload.PlayTimer, 0x01, 0x0F, sender];
+        MLsystem.SendMl([.. t, (byte)t.Sum(b => b), 0x00]);
     }
-
-    /// <summary>Telegram of <see cref="AnswerProgramStatus"/>. Name not confirmed in the original.</summary>
-    public static byte[] ProgramStatusTelegram(byte destination, byte sender) =>
-        MasterLinkTelegram.Finish([destination, sender, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, (byte)MlPayload.PlayTimer, 0x01, 0x0F, sender]);
 
     // ---- IR reception ----
 
@@ -1350,7 +1298,7 @@ public sealed class TMLserverAdmin : TMLServerBaseComponentWithState, IDisposabl
     // ---- Helpers ----
 
     /// <summary>Bytes as hex text "XX XX …" (IntToHex(b, 2) with spaces). Name not confirmed in the original.</summary>
-    public static string HexText(byte[] bytes) => string.Join(" ", bytes.Select(b => b.ToString("X2")));
+    private static string HexText(byte[] bytes) => string.Join(" ", bytes.Select(b => b.ToString("X2")));
 
     /// <summary>
     /// 0x41c946c (unit not determined, name not confirmed in the original): hex text to bytes, two characters each from position 1, 4, 7 … up to

@@ -142,29 +142,29 @@ sealed class Commands
         admin.PostOffice.OnWarning += (_, code, text) => ui.WriteLine($"WARNING {code}: {text}", "33");
         admin.PostOffice.OnConnectedChanged += _ => UpdateStatus();
         admin.PostOffice.OnInitChanged += _ => UpdateStatus();
-        admin.OnThreadException += ex => ui.WriteLine($"Error: {ex.Message}", "31");
+        control.ThreadException += ex => ui.WriteLine($"Error: {ex.Message}", "31");
         admin.CentralSources.OnActiveSourceChange += (_, source) =>
         {
             ui.WriteLine($"== Source: {(MlSource)source}", "1;35");
             UpdateStatus();
         };
-        admin.StartThread();
-        admin.Post(admin.Start);
+        control.Post(admin.Start);
         UpdateStatus();
     }
 
     /// <summary>Wait until the box thread has processed all commands so far, then stop the admin (at most 400 ms like BeoIpcML).</summary>
     public void Stop()
     {
-        if (admin is not { } a)
+        if (admin is not { } a || control is not { } c)
             return;
         using var done = new ManualResetEventSlim();
-        a.Post(done.Set);
+        c.Post(done.Set);
         done.Wait(2000);
         using var stopped = new ManualResetEventSlim();
         a.OnStopped += _ => stopped.Set();
-        a.Post(a.Stop);
+        c.Post(a.Stop);
         stopped.Wait(400);
+        c.Dispose();
         a.Dispose();
         admin = null;
         control = null;
@@ -179,7 +179,7 @@ sealed class Commands
     private void Box(Action<TMLserverAdmin> action)
     {
         var a = admin!;
-        a.Post(() => action(a));
+        control!.Post(() => action(a));
     }
 
     private void Help(string[] args)
@@ -347,13 +347,7 @@ sealed class Commands
         {
             try
             {
-                var telegram = TBLActiveTG.Parse(bytes);
-                text += $"  {telegram.Service}/{telegram.Object}";
-                if (telegram.Object == UsbObject.Ml && telegram.Service != UsbService.Str)
-                {
-                    var ml = MasterLinkTelegram.Parse(telegram.Data);
-                    text += $"  {ml.Source}>{ml.Destination} {ml.Type} {ml.Source0}/{ml.Source1} Typ 0x{ml.PayloadType:X4} [{Convert.ToHexString(ml.Payload)}]";
-                }
+                text += Parsed(bytes);
             }
             catch (FormatException ex)
             {
@@ -363,6 +357,34 @@ sealed class Commands
         var line = $"{direction} {clock.ElapsedMilliseconds,7} ms  {text}";
         if (logFilter.Length == 0 || line.Contains(logFilter, StringComparison.OrdinalIgnoreCase))
             ui.WriteLine(line, direction == "TX" ? "36" : "32");
+    }
+
+    // USB frame (60, length, service|object, data, 61) and, for ML, the Master Link header as text.
+    private static string Parsed(byte[] bytes)
+    {
+        if (bytes.Length < 4)
+            throw new FormatException($"Bad USB Telegram Size: {bytes.Length}");
+        if (bytes[0] != 0x60 || bytes[^1] != 0x61)
+            throw new FormatException($"Bad USB Telegram Header: 0x{bytes[0]:X2}/0x{bytes[^1]:X2}");
+        if (bytes[1] != bytes.Length - 3)
+            throw new FormatException($"Bad USB Telegram Data Size: {bytes[1]}");
+        var service = (UsbService)(bytes[2] & 0xE0);
+        if (!Enum.IsDefined(service))
+            throw new FormatException($"Bad Telegram Service: 0x{(byte)service:X2}");
+        var obj = (UsbObject)(bytes[2] & 0x1F);
+        if (!Enum.IsDefined(obj))
+            throw new FormatException($"Bad Telegram Object: 0x{(byte)obj:X2}");
+        var text = $"  {service}/{obj}";
+        if (obj == UsbObject.Ml && service != UsbService.Str)
+        {
+            var data = bytes[3..^1];
+            if (data.Length < 9)
+                throw new FormatException($"Illegal ML Telegram length: {data.Length}");
+            if (data[2] != 0x01)
+                throw new FormatException($"Unbekanntes ML-Telegrammformat: 0x{data[2]:X2}");
+            text += $"  {(MlNode)data[1]}>{(MlNode)data[0]} {(MlTelegramType)data[3]} {(MlSource)data[4]}/{(MlSource)data[5]} Typ 0x{data[6] << 8 | data[7]:X4} [{Convert.ToHexString(data[9..])}]";
+        }
+        return text;
     }
 
     private static string Arg(string[] args, int i) => i < args.Length ? args[i] : throw new ArgumentException("Argument missing");

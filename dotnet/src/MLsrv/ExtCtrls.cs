@@ -4,8 +4,7 @@ namespace MLsrv;
 /// Rebuild of the VCL class TTimer (Delphi unit ExtCtrls), which the original uses everywhere for wait times:
 /// periodic while <see cref="Enabled"/>; enabling, a new Interval or a new handler restarts the wait time
 /// (VCL UpdateTimer). Like VCL timers in the main thread, the handlers here run only in the thread that calls
-/// <see cref="ProcessTimers"/> (the box thread, see
-/// <see cref="TMLserverAdmin"/>). Defaults as in VCL: Interval 1000, Enabled on.
+/// <see cref="ProcessTimers"/> (the box thread of the host, TMLserverControl in MLsrvControl). Defaults as in VCL: Interval 1000, Enabled on.
 /// </summary>
 public sealed class TTimer
 {

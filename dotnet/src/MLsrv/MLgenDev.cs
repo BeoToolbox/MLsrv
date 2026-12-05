@@ -508,35 +508,23 @@ public class TMLgenericDevice : TMLServerBaseComponentWithState
 
     private byte MasterAddress => (byte)(Audio ? MlNode.Am : MlNode.Vm);
 
-    /// <summary>
-    /// Source selection (0x41d8144, name not confirmed in the original): <c>Z S 01 0B 00 00 00 45 07 01 m Q 00 02 x y 00</c>;
-    /// m = 1/2, x y = 00 01 in mode 1, otherwise 01 00.
-    /// </summary>
-    public static byte[] SourceSelectTelegram(byte destination, byte sender, MlSource source, byte mode) =>
-        MasterLinkTelegram.Finish([destination, sender, 0x01, (byte)MlTelegramType.CommandB, 0x00, 0x00, 0x00, (byte)MlPayload.SourceRequest, 0x07, 0x01,
-            (byte)(mode == 1 ? 0x01 : 0x02), (byte)source, 0x00, 0x02, (byte)(mode == 1 ? 0x00 : 0x01), (byte)(mode == 1 ? 0x01 : 0x00), 0x00]);
+    // 0x41d8144 (name not confirmed in the original): source selection <c>Z S 01 0B 00 00 00 45 07 01 m Q 00 02 x y 00</c>;
+    // m = 1/2, x y = 00 01 in mode 1, otherwise 01 00.
+    private void SendSourceSelect(byte mode)
+    {
+        byte[] t = [MasterAddress, SenderAddress(false), 0x01, (byte)MlTelegramType.CommandB, 0x00, 0x00, 0x00, (byte)MlPayload.SourceRequest, 0x07, 0x01,
+            (byte)(mode == 1 ? 0x01 : 0x02), (byte)Source, 0x00, 0x02, (byte)(mode == 1 ? 0x00 : 0x01), (byte)(mode == 1 ? 0x01 : 0x00), 0x00];
+        system.SendMl([.. t, (byte)t.Sum(b => b), 0x00]);
+    }
 
-    /// <summary>Control key (0x41d824c, name not confirmed in the original): <c>Z S 01 0A 00 00 00 0D 02 01 Q T</c>.</summary>
-    public static byte[] SourceControlTelegram(byte destination, byte sender, MlSource source, byte key) =>
-        MasterLinkTelegram.Finish([destination, sender, 0x01, (byte)MlTelegramType.CommandA, 0x00, 0x00, 0x00, (byte)MlPayload.Beo4Key, 0x02, 0x01, (byte)source, key]);
+    // 0x41d824c (name not confirmed in the original): control key <c>Z S 01 0A 00 00 00 0D 02 01 Q T</c>.
+    private void SendSourceControl(byte key)
+    {
+        byte[] t = [MasterAddress, SenderAddress(false), 0x01, (byte)MlTelegramType.CommandA, 0x00, 0x00, 0x00, (byte)MlPayload.Beo4Key, 0x02, 0x01, (byte)Source, key];
+        system.SendMl([.. t, (byte)t.Sum(b => b), 0x00]);
+    }
 
-    /// <summary>STANDBY of this node only (0x41d8324, name not confirmed in the original): <c>Z S 01 0A 00 00 00 10 03 03 a b c</c>.</summary>
-    public static byte[] SoftStandbyTelegram(byte destination, byte sender, byte a, byte b, byte c) =>
-        MasterLinkTelegram.Finish([destination, sender, 0x01, (byte)MlTelegramType.CommandA, 0x00, 0x00, 0x00, (byte)MlPayload.StandbySoft, 0x03, 0x03, a, b, c]);
-
-    /// <summary>STANDBY releasing the connections (0x41d84a0, name not confirmed in the original): <c>Z S 01 0A 00 00 00 11 02 02 a b</c>.</summary>
-    public static byte[] HardStandbyTelegram(byte destination, byte sender, bool link, bool local) =>
-        MasterLinkTelegram.Finish([destination, sender, 0x01, (byte)MlTelegramType.CommandA, 0x00, 0x00, 0x00, (byte)MlPayload.StandbyHard, 0x02, 0x02, (byte)(link ? 1 : 0), (byte)(local ? 1 : 0)]);
-
-    // 0x41d8144.
-    private void SendSourceSelect(byte mode) =>
-        system.SendMl(SourceSelectTelegram(MasterAddress, SenderAddress(false), Source, mode));
-
-    // 0x41d824c.
-    private void SendSourceControl(byte key) =>
-        system.SendMl(SourceControlTelegram(MasterAddress, SenderAddress(false), Source, key));
-
-    // 0x41d8324: with arg, the bytes 14/15/16 remembered on replacement (network source: c = 01) back and set +0x48/+0x49
+    // 0x41d8324: STANDBY of this node only <c>Z S 01 0A 00 00 00 10 03 03 a b c</c>; with arg, the bytes 14/15/16 remembered on replacement (network source: c = 01) back and set +0x48/+0x49
     // afterwards; otherwise with flag the fixed form audio 01 00 02 / video 00 01 03; otherwise a/b from the connections,
     // as far as not yet released via SoftStandby (then the lock is cleared), c = 01.
     private void SendSoftStandby(byte destination, bool flag, bool arg)
@@ -572,12 +560,16 @@ public class TMLgenericDevice : TMLServerBaseComponentWithState
             }
             c = 1;
         }
-        system.SendMl(SoftStandbyTelegram(destination, SenderAddress(false), a, b, c));
+        byte[] t = [destination, SenderAddress(false), 0x01, (byte)MlTelegramType.CommandA, 0x00, 0x00, 0x00, (byte)MlPayload.StandbySoft, 0x03, 0x03, a, b, c];
+        system.SendMl([.. t, (byte)t.Sum(v => v), 0x00]);
     }
 
-    // 0x41d84a0.
-    private void SendHardStandby(byte destination, bool link, bool local) =>
-        system.SendMl(HardStandbyTelegram(destination, SenderAddress(true), link, local));
+    // 0x41d84a0: STANDBY releasing the connections <c>Z S 01 0A 00 00 00 11 02 02 a b</c>.
+    private void SendHardStandby(byte destination, bool link, bool local)
+    {
+        byte[] t = [destination, SenderAddress(true), 0x01, (byte)MlTelegramType.CommandA, 0x00, 0x00, 0x00, (byte)MlPayload.StandbyHard, 0x02, 0x02, (byte)(link ? 1 : 0), (byte)(local ? 1 : 0)];
+        system.SendMl([.. t, (byte)t.Sum(b => b), 0x00]);
+    }
 
     // ---- State machines ----
 
@@ -1018,8 +1010,11 @@ public sealed class TMLlistenInDevice : TMLgenericDevice
     /// ActiveSource query (0x41d8d50, name not confirmed in the original): <c>Z S 01 0B 00 00 00 30 00 02</c>. The original
     /// sends 14 bytes (high 0x0D), the last two are uninitialised stack; here 00 00.
     /// </summary>
-    public static byte[] ActiveSourceTelegram(byte destination, byte sender) =>
-        [.. MasterLinkTelegram.Finish([destination, sender, 0x01, (byte)MlTelegramType.CommandB, 0x00, 0x00, 0x00, (byte)MlPayload.ActiveSourceLog, 0x00, 0x02]), 0x00, 0x00];
+    public static byte[] ActiveSourceTelegram(byte destination, byte sender)
+    {
+        byte[] t = [destination, sender, 0x01, (byte)MlTelegramType.CommandB, 0x00, 0x00, 0x00, (byte)MlPayload.ActiveSourceLog, 0x00, 0x02];
+        return [.. t, (byte)t.Sum(b => b), 0x00, 0x00, 0x00];
+    }
 
     // 0x41d8f04.
     private void OnActiveSourceTimer()

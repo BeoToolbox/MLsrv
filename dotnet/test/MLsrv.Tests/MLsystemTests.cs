@@ -4,46 +4,128 @@
 namespace MLsrv.Tests;
 
 // Telegrams and sequences of the units MLsystem and MLsrvSSK per the specification (spec-mlsystem.md).
-// Without box the own node address is 0xFF; sent telegrams arrive via THWpostOffice.OnTransmit.
+// The box is simulated with SimulateReceive as the real box answers (capture 2026-12-05); the node address stays 0xFF.
+// Without opened device WritePipe writes "TX FAIL(2): … [Raw XX …]"; the tests read the sent frames from there (OnDebug).
 public class MLsystemTests
 {
     private static string Hex(byte[] bytes) => Convert.ToHexString(bytes);
 
+    // Simulated box at a post office.
+    internal static class Box
+    {
+        // Rds/MlStatus at the start, Rds/Versions (firmware 0x0130), Inf/HeadPhoneSwitch (not plugged), Inf/MlStatus
+        // "TxBufFree" after every WR/ML.
+        private static readonly byte[] StartStatus = [0x60, 0x04, 0x41, 0x01, 0x01, 0xFF, 0x61];
+        private static readonly byte[] Versions = [0x60, 0x05, 0x49, 0x01, 0x30, 0x01, 0x03, 0x61];
+        private static readonly byte[] HeadPhoneSwitch = [0x60, 0x02, 0x06, 0x00, 0x61];
+        private static readonly byte[] TxBufFree = [0x60, 0x04, 0x01, 0x01, 0x01, 0xFF, 0x61];
+
+        // Collect the frames that WritePipe reports ("TX FAIL(2): … [Raw XX XX …]").
+        public static void Capture(THWpostOffice postOffice, List<string> sent) => postOffice.OnDebug += (_, line) =>
+        {
+            var i = line.IndexOf("TX FAIL(2): ", StringComparison.Ordinal);
+            if (i < 0)
+                return;
+            var raw = line.IndexOf("[Raw ", i, StringComparison.Ordinal) + 5;
+            sent.Add(line[raw..line.IndexOf(']', raw)].Replace(" ", ""));
+        };
+
+        // Initialisation as with the box: ML START after the start delay, MlStatus, Versions → READY, then the answer to
+        // RD/HeadPhoneSwitch.
+        public static void Initialise(THWpostOffice postOffice)
+        {
+            postOffice.USBproxy.SetInitialised(true);
+            TTimer.ProcessTimers(Environment.TickCount64 + 1000);
+            postOffice.USBproxy.SimulateReceive(StartStatus);
+            postOffice.USBproxy.SimulateReceive(Versions);
+            postOffice.USBproxy.SimulateReceive(HeadPhoneSwitch);
+        }
+
+        // The box acknowledges every WR/ML with TxBufFree until nothing waits any more.
+        public static void Flush(THWpostOffice postOffice, List<string> sent)
+        {
+            int count;
+            do
+            {
+                count = sent.Count;
+                postOffice.USBproxy.SimulateReceive(TxBufFree);
+            } while (sent.Count != count);
+        }
+    }
+
     internal sealed class Rig
     {
+        // The rig created last; Elapse lets its box answer first.
+        private static Rig? current;
+
         public readonly THWpostOffice PostOffice = NewPostOffice();
         public readonly TMLserverStateStack Stack;
         public readonly TMLsystem System;
-        public readonly List<string> Sent = [];
+        private readonly List<string> sent = [];
         public readonly List<string> Warnings = [];
 
         public Rig(int conf = 3)
         {
             Stack = new TMLserverStateStack(PostOffice);
             System = new TMLsystem(false, PostOffice, Stack, conf, false, true, 1);
-            PostOffice.OnTransmit += bytes => Sent.Add(Hex(bytes));
+            Box.Capture(PostOffice, sent);
             PostOffice.OnWarning += (_, code, text) => Warnings.Add($"{code}:{text}");
+            Box.Initialise(PostOffice);
+            sent.Clear();
+            Warnings.Clear();
+            current = this;
         }
 
-        // Post office with the default values of MLsrvRegistrySettingsRead, without box.
-        public static THWpostOffice NewPostOffice(byte conf = 3) => new(false, false, true, true, 500, 1, 0x29, conf);
+        // Sent USB frames as hex; the box has answered all of them.
+        public List<string> Sent
+        {
+            get
+            {
+                BoxAnswers();
+                return sent;
+            }
+        }
 
-        // ML telegram in the USB frame WR/ML.
-        public static string Ml(byte[] tg) => Hex(new TBLActiveTG(UsbService.Wr, UsbObject.Ml, tg).ToBytes());
+        // The box acknowledges the sent WR/ML (as before the next telegram from the Master Link arrives).
+        public void BoxAnswers() => Box.Flush(PostOffice, sent);
 
-        public static void Elapse() => TTimer.ProcessTimers(Environment.TickCount64 + 600000);
+        // Post office with the default values of MLsrvRegistrySettingsRead, debug on.
+        public static THWpostOffice NewPostOffice(byte conf = 3) => new(true, false, true, true, 500, 1, 0x29, conf);
+
+        // ML telegram in the USB frame WR/ML (60, length, service|object, data, 61).
+        public static string Ml(byte[] tg) => Hex([0x60, (byte)(tg.Length + 1), (byte)UsbService.Wr | (byte)UsbObject.Ml, .. tg, 0x61]);
+
+        // ML telegram of a sent USB frame.
+        public static string Unframe(string frame) => frame[6..^2];
+
+        // ML telegram as hex in the USB frame WR/ML.
+        public static string Ml(string hex) => Ml(Convert.FromHexString(hex));
+
+        public static void Elapse(int ms = 600000)
+        {
+            _ = current?.Sent;
+            TTimer.ProcessTimers(Environment.TickCount64 + ms);
+        }
     }
 
     // Master's reply to the query: status 0x14, payload 0x04, byte 9 = 4.
     internal static byte[] MasterAnswer(byte to, byte master) => [to, master, 0x01, 0x14, 0x00, 0x00, 0x00, 0x04, 0x03, 0x04, 0x01, 0x01, 0x00];
 
     [Fact]
-    public void MasterQuery_Conf3() =>
-        Assert.Equal("C12A010B000000040304" + "0A01" + "00" + "0D00", Hex(TMasterExistQuery.Telegram(0xC1, 0x2A, 3)));
+    public void MasterQuery_Conf3()
+    {
+        var rig = new Rig(3);
+        rig.System.MasterExist.QueryAM!.Query(new Applicant());
+        Assert.Equal("C1FF010B000000040304" + "0A01" + "00" + "E200", Rig.Unframe(rig.Sent[^1]));
+    }
 
     [Fact]
-    public void MasterQuery_Conf5_SenderAmAndNn2() =>
-        Assert.StartsWith("C0C1010B0000000403040102", Hex(TMasterExistQuery.Telegram(0xC0, 0x2A, 5)));
+    public void MasterQuery_Conf5_SenderAmAndNn2()
+    {
+        var rig = new Rig(5);
+        rig.System.MasterExist.QueryVM!.Query(new Applicant());
+        Assert.StartsWith("C0C1010B0000000403040102", Rig.Unframe(rig.Sent[^1]));
+    }
 
     [Theory]
     [InlineData(1, "02C0C180")]
@@ -60,24 +142,40 @@ public class MLsystemTests
     }
 
     [Fact]
-    public void MasterExistServe_AnswerAsAm() =>
-        Assert.Equal("2AC10114000000040304010101", Hex(TMasterExistServe.AnswerTelegram(0x2A, 0xC1, 4))[..26]);
+    public void MasterExistServe_AnswerAsAm()
+    {
+        var rig = new Rig(4);
+        rig.System.TGprocess([0xC1, 0x2A, 0x01, 0x0B, 0x00, 0x00, 0x00, 0x04, 0x03, 0x04, 0x0A, 0x01, 0x00]);
+        Assert.Equal("2AC10114000000040304010101", Rig.Unframe(rig.Sent[^1])[..26]);
+    }
 
     [Fact]
     public void LinkLogQuery_ObservedBytes() =>
         Assert.StartsWith("C0C1010B0000000800 01".Replace(" ", ""), Hex(TAudioLinkLogQuery.QueryTelegram(0xC0, 0x2A, 4)));
 
+    // Clock request from 0x80 to the AM (SystemConfiguration 1): answer with the local time as BCD, year as BCD(year div 10)
+    // truncated to one byte (2026 → 0x42), priority 2.
     [Fact]
     public void Clock_BcdAndYearAsInOriginal()
     {
-        var tg = TAutoClock.ClockTelegram(0x80, 0xC1, new DateTime(2026, 12, 2, 15, 4, 59), 2);
+        var rig = new Rig(1);
+        var now = DateTime.Now;
+        rig.System.TGprocess([0xC1, 0x80, 0x01, 0x0B, 0x00, 0x00, 0x00, 0x40, 0x00, 0x10]);
+        var tg = Convert.FromHexString(Rig.Unframe(rig.Sent[^1]));
+        static byte Bcd(int value) => (byte)((value / 10 << 4) + value % 10);
         Assert.Equal(23, tg.Length);
-        Assert.Equal("80C101140000004 00B0B0A0003150459000212 4202".Replace(" ", ""), Hex(tg[..21]));
+        Assert.Equal("80C10114000000400B0B0A0003", Hex(tg[..13]));
+        Assert.Equal([0x00, Bcd(now.Day), Bcd(now.Month), Bcd(now.Year / 10), 0x02], tg[16..21]);
+        Assert.Equal((byte)tg[..21].Sum(b => b), tg[21]);
     }
 
     [Fact]
-    public void IrSimul() =>
-        Assert.Equal("C12A010A00470020050280 1EFFFF00".Replace(" ", ""), Hex(TMLsystem.IRsimulTelegram(0xC1, 0x2A, 0x1E, 0x00, true))[..30]);
+    public void IrSimul()
+    {
+        var rig = new Rig();
+        rig.System.SendIRsimul(0xC1, 0x2A, 0x1E, 0x00, true);
+        Assert.Equal("C12A010A00470020050280 1EFFFF00".Replace(" ", ""), Rig.Unframe(rig.Sent[^1])[..30]);
+    }
 
     [Fact]
     public void Constructor_RejectsIllegalConfiguration()
@@ -116,7 +214,7 @@ public class MLsystemTests
         rig.System.Standby.OnResult += (_, ok) => result = ok;
 
         rig.System.Standby.AllStandby();
-        Assert.Equal([Rig.Ml(TMasterExistQuery.Telegram(0xC1, 0xFF, 3))], rig.Sent);
+        Assert.Equal([Rig.Ml("C1FF010B0000000403040A0100E200")], rig.Sent);
         Assert.Equal((8, 2), (rig.System.Standby.State, rig.System.Standby.SubState));
 
         rig.System.TGprocess(MasterAnswer(0xFF, 0xC1));
@@ -141,7 +239,7 @@ public class MLsystemTests
 
         rig.System.Standby.AllStandby();
         Rig.Elapse();
-        Assert.Equal(Rig.Ml(TMasterExistQuery.Telegram(0xC0, 0xFF, 3)), rig.Sent[^1]);
+        Assert.Equal(Rig.Ml("C0FF010B0000000403040A0100E100"), rig.Sent[^1]);
         Rig.Elapse();
         Assert.Contains("14:Standby failed (Master doesn't exist)", rig.Warnings);
         Assert.Null(result);
@@ -176,7 +274,7 @@ public class MLsystemTests
         rig.System.TGprocess(MasterAnswer(0xFF, 0xC1));
         rig.System.FunctionKey.KeyResponse(rig.PostOffice, true);
         Assert.Empty(rig.Stack.Queue);
-        Assert.Equal(Rig.Ml(TMasterExistQuery.Telegram(0xC1, 0xFF, 3)), rig.Sent[^1]);
+        Assert.Equal(Rig.Ml("C1FF010B0000000403040A0100E200"), rig.Sent[^1]);
     }
 
     // The watchdog measures how long a job waits: it expires while the first sequence waits for the key.
@@ -191,7 +289,7 @@ public class MLsystemTests
         rig.System.TGprocess(MasterAnswer(0xFF, 0xC1));
         rig.System.Standby.AllStandby();
 
-        TTimer.ProcessTimers(Environment.TickCount64 + 6000);
+        Rig.Elapse(6000);
         Assert.Contains("51:States Stack Timeout (Stack Progress is too low)", rig.Warnings);
         Assert.Empty(rig.Stack.Queue);
         Assert.Same(rig.Stack, timeout);
@@ -231,9 +329,9 @@ public class MLsystemTests
         radio.Activate(3);
         Assert.Equal("60012461", rig.Sent[^1]);
         rig.System.FunctionKey.KeyResponse(rig.PostOffice, true);
-        Assert.Equal(Rig.Ml(TMasterExistQuery.Telegram(0xC1, 0xFF, 3)), rig.Sent[^1]);
+        Assert.Equal(Rig.Ml("C1FF010B0000000403040A0100E200"), rig.Sent[^1]);
         rig.System.TGprocess(MasterAnswer(0xFF, 0xC1));
-        Assert.Equal(Rig.Ml(TMLgenericDevice.SourceSelectTelegram(0xC1, 0xFF, MlSource.ATuner1, 2)), rig.Sent[^1]);
+        Assert.Equal(Rig.Ml("C1FF010B000000450701026F00020100008D00"), rig.Sent[^1]);
 
         // Without LINK_CONNECT_STATUS: warning, key back, device not running.
         Rig.Elapse();

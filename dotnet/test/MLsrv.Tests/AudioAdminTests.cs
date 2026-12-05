@@ -1,7 +1,8 @@
 namespace MLsrv.Tests;
 
 // Units BOaudio, MLsrvAdm, PLmsgCtr and HWpstOfc per spec-audioadmin.md and spec-hwpstofc.md. Without box: sent
-// telegrams arrive via THWpostOffice.OnTransmit; the admin is never started (Start opens the box).
+// the box is simulated and sent telegrams are read from the debug output (see MLsystemTests.Box); the admin is never
+// started (Start opens the box).
 public class AudioAdminTests
 {
     private static string Hex(byte[] bytes) => Convert.ToHexString(bytes);
@@ -10,14 +11,28 @@ public class AudioAdminTests
     {
         public readonly TMLserverSettings Registry = new();
         public readonly List<string> Writes = [];
-        public readonly List<string> Sent = [];
+        private readonly List<string> sent = [];
         public readonly TMLserverAdmin Admin;
 
-        public AdminRig(byte conf = 3)
+        // initialise: the simulated box reports READY (see MLsystemTests.Box).
+        public AdminRig(byte conf = 3, bool initialise = true)
         {
             Registry.OnWriteInteger += (_, name, value) => Writes.Add($"{name}={value}");
-            Admin = new TMLserverAdmin(false, false, true, true, 500, 1, 0x29, true, false, conf, 1, 0, false, true, Registry);
-            Admin.PostOffice.OnTransmit += bytes => Sent.Add(Hex(bytes));
+            Admin = new TMLserverAdmin(true, false, true, true, 500, 1, 0x29, true, false, conf, 1, 0, false, true, Registry);
+            MLsystemTests.Box.Capture(Admin.PostOffice, sent);
+            if (initialise)
+                MLsystemTests.Box.Initialise(Admin.PostOffice);
+            sent.Clear();
+        }
+
+        // Sent USB frames as hex; the box has answered all of them.
+        public List<string> Sent
+        {
+            get
+            {
+                MLsystemTests.Box.Flush(Admin.PostOffice, sent);
+                return sent;
+            }
         }
 
         public TBOaudio Audio => Admin.BOaudio;
@@ -189,7 +204,8 @@ public class AudioAdminTests
         Assert.Equal(["6002E70061", "6005E314000000" + "61", "6005E50100000061", "6002EAFF61", "6002EA8161"], rig.Sent);
         rig.Sent.Clear();
         rig.Admin.PCsources.Music.DeactivateLocallySelected(false);
-        Assert.Equal(["6002EA8061", "6002EA0061", "6002F20061", "6005E50000000161", "6002E70161"], rig.Sent);
+        // Headphones are already muted since READY (TBOaudio.Initialize), so no WR/HeadPhoneMute.
+        Assert.Equal(["6002EA8061", "6002EA0061", "6005E50000000161", "6002E70161"], rig.Sent);
     }
 
     [Fact]
@@ -202,9 +218,15 @@ public class AudioAdminTests
         Assert.Empty(rig.Sent);
     }
 
+    // SystemConfiguration 1: sender 0xC1.
     [Fact]
-    public void Admin_ProgramStatusTelegram() =>
-        Assert.Equal("2AC1011400" + "00003C010FC1" + "0D00", Hex(TMLserverAdmin.ProgramStatusTelegram(0x2A, 0xC1)));
+    public void Admin_AnswerProgramStatus()
+    {
+        var rig = new AdminRig(1);
+        rig.Sent.Clear();
+        rig.Admin.AnswerProgramStatus(0x2A);
+        Assert.Equal("2AC1011400" + "00003C010FC1" + "0D00", MLsystemTests.Rig.Unframe(rig.Sent[^1]));
+    }
 
     [Theory]
     [InlineData("01 02 0A 0D", "01020A0D")]
@@ -229,6 +251,8 @@ public class AudioAdminTests
     {
         var rig = new AdminRig(4);
         var pl = rig.Admin.PLmsgCtr!;
+        // After READY TBOaudio.Initialize has muted the speakers (then the message carries mute, 0xFF).
+        rig.Audio.SetSpeakerMute(false);
         rig.Audio.SoundTelegram(rig.Admin.PostOffice, UsbObject.Sound, [0x14, 0x00, 0x00, 0x00]);
         // Event +0x58 → TriggerVolume → send immediately; volume 0x14 → PL 0x50.
         Assert.Equal("6007FA30D06580501461", rig.Sent[^1]);
@@ -252,7 +276,7 @@ public class AudioAdminTests
     [Fact]
     public void PostOffice_InitialisationFlow()
     {
-        var rig = new AdminRig();
+        var rig = new AdminRig(initialise: false);
         var proxy = rig.Admin.PostOffice.USBproxy;
         var initChanges = 0;
         rig.Admin.PostOffice.OnInitChanged += _ => initChanges++;
@@ -278,7 +302,7 @@ public class AudioAdminTests
     [Fact]
     public void PostOffice_IgnoresTelegramsBeforeReady()
     {
-        var rig = new AdminRig();
+        var rig = new AdminRig(initialise: false);
         var keys = new List<bool>();
         rig.Admin.PostOffice.OnKey += (_, granted) => keys.Add(granted);
         rig.Admin.PostOffice.USBproxy.SimulateReceive([0x60, 0x02, 0x44, 0x02, 0x61]);

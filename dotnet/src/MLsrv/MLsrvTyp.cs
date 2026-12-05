@@ -143,7 +143,7 @@ public enum Beo4Key : byte
 /// Master Link telegram as it appears in the payload of <see cref="UsbObject.Ml"/>.
 /// Byte 0 is the destination, byte 1 the sender (observed on the system: a broadcast to ALL is in byte 0).
 /// </summary>
-public sealed record MasterLinkTelegram(
+internal sealed record MasterLinkTelegram(
     MlNode Destination,
     MlNode Source,
     MlTelegramType Type,
@@ -155,25 +155,4 @@ public sealed record MasterLinkTelegram(
 {
     /// <summary>Header up to and including PayloadCount.</summary>
     public const int HeaderLength = 9;
-
-    /// <summary>Append checksum (sum modulo 256) and trailing 00 to a telegram to be sent.</summary>
-    public static byte[] Finish(byte[] telegram) => [.. telegram, (byte)telegram.Sum(b => b), 0x00];
-
-    public static MasterLinkTelegram Parse(ReadOnlySpan<byte> data)
-    {
-        if (data.Length < HeaderLength)
-            throw new FormatException($"Illegal ML Telegram length: {data.Length}");
-        if (data[2] != 0x01)
-            throw new FormatException($"Unbekanntes ML-Telegrammformat: 0x{data[2]:X2}");
-
-        return new MasterLinkTelegram(
-            (MlNode)data[0],
-            (MlNode)data[1],
-            (MlTelegramType)data[3],
-            (MlSource)data[4],
-            (MlSource)data[5],
-            (ushort)(data[6] << 8 | data[7]),
-            data[8],
-            data[HeaderLength..].ToArray());
-    }
 }

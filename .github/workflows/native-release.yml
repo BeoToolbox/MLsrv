@@ -85,8 +85,67 @@ jobs:
           name: dotnet-libs
           path: MLsrv-dotnet.zip
 
+  # The C++ port (cpp): tests, then mlsrv and mlsrvcontrol with mlsrv.h and mlsrvcontrol.h and BeoPort.Cli per platform.
+  cpp:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rid: win-x64,     os: windows-latest,   arch: x64 }
+          - { rid: win-arm64,   os: windows-11-arm,   arch: arm64 }
+          - { rid: linux-x64,   os: ubuntu-latest }
+          - { rid: linux-arm64, os: ubuntu-24.04-arm }
+          - { rid: osx-arm64,   os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Linux prerequisites
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build pkg-config libusb-1.0-0-dev
+
+      - name: macOS prerequisites
+        if: runner.os == 'macOS'
+        run: brew install ninja pkg-config libusb
+
+      - name: Windows compiler
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.arch }}
+
+      # The shared libraries find each other next to themselves ($ORIGIN, @loader_path).
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_BUILD_RPATH_USE_ORIGIN=ON -DCMAKE_BUILD_RPATH='@loader_path'
+          cmake --build cpp/build
+
+      - name: Test
+        shell: pwsh
+        run: ./cpp/build/mlsrv_tests
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "cpp/out/${{ matrix.rid }}"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item cpp/include/*.h $out
+          Get-ChildItem cpp/build -File | Where-Object { $_.Name -match '^(lib)?mlsrv(control)?\.(dll|lib|so|dylib)$' -or $_.Name -match '^BeoPort\.Cli(\.exe)?$' } | Copy-Item -Destination $out
+          if ("${{ runner.os }}" -eq "Linux") { Copy-Item linux/* $out }
+          Compress-Archive -Path "$out/*" -DestinationPath "MLsrv.Cpp-${{ matrix.rid }}.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cpp-${{ matrix.rid }}
+          path: "MLsrv.Cpp-${{ matrix.rid }}.zip"
+
+  # A failed C++ build does not hold back the release; its zips are then missing.
   release:
-    needs: [build, dotnet]
+    needs: [build, dotnet, cpp]
+    if: always() && needs.build.result == 'success' && needs.dotnet.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -103,7 +162,8 @@ jobs:
           |---|---|---|
           | `MLsrv-dotnet.zip` | .NET libraries for your own .NET program: `MLsrv.dll` (low level), `MLsrvControl.dll` (high level), LibUsbDotNet. Same zip for every platform. | .NET 11 |
           | `BeoPort.Cli-<platform>.zip` | Ready-to-run command line program. | no |
-          | `MLsrv.Native-<platform>.zip` | C library with `mlsrv.h`, for programs not written in .NET. | no |
+          | `MLsrv.Native-<platform>.zip` | C library with `mlsrv.h` (the C# code, Native AOT), for programs not written in .NET. | no |
+          | `MLsrv.Cpp-<platform>.zip` | C++ port: `mlsrv` with `mlsrv.h` and `mlsrvcontrol` with `mlsrvcontrol.h`, and `BeoPort.Cli`. | no |
 
           Platforms: `win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`, `osx-arm64`.
           EOF

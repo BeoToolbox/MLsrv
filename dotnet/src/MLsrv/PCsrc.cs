@@ -286,12 +286,12 @@ public sealed class TPCsources : TMLServerBaseComponentWithState
     // ---- Telegrams and IR ----
 
     /// <summary>0x41de15c (name not confirmed in the original): STANDBY(SIGNAL_TERMINATED) (0x10, byte 9 = 4) to a listener.</summary>
-    public void SendStandbyTerminated(byte destination, byte sender, byte source) =>
-        system.SendMl(StandbyTerminatedTelegram(destination, sender, source));
-
-    /// <summary>Telegram of <see cref="SendStandbyTerminated"/> (13 bytes). Name not confirmed in the original.</summary>
-    public static byte[] StandbyTerminatedTelegram(byte destination, byte sender, byte source) =>
-        MasterLinkTelegram.Finish([destination, sender, 0x01, (byte)MlTelegramType.CommandA, 0x00, 0x00, 0x00, (byte)MlPayload.StandbySoft, 0x01, 0x04, source]);
+    public void SendStandbyTerminated(byte destination, byte sender, byte source)
+    {
+        // 13 bytes.
+        byte[] t = [destination, sender, 0x01, (byte)MlTelegramType.CommandA, 0x00, 0x00, 0x00, (byte)MlPayload.StandbySoft, 0x01, 0x04, source];
+        system.SendMl([.. t, (byte)t.Sum(b => b), 0x00]);
+    }
 
     /// <summary>
     /// VMT +0x6c, 0x41de1cc (name not confirmed in the original): "standby to all" (0x80, 0x11, byte 9 = 1) deselects all
@@ -1045,69 +1045,55 @@ public sealed class TPCMLmaster : TMLServerBaseComponentWithState
 
     // ---- Telegrams ----
 
-    /// <summary>0x41defbc "prTGtrxLINK_CONNECT_STATUS": connection status (0x44) to <paramref name="destination"/>.</summary>
+    /// <summary>
+    /// 0x41defbc "prTGtrxLINK_CONNECT_STATUS": connection status (0x44) to <paramref name="destination"/>. Type 5 (CONNECTED)
+    /// for video sources 26 bytes, otherwise 20; type 7 (DISCONNECTED) 20 bytes; type 9 (REJECTED) 18 bytes with reason
+    /// <paramref name="p6"/>. Other type: crash dump and fatal error, then the 20-byte telegram (the original then sends the
+    /// reason field).
+    /// </summary>
     public void SendLinkConnectStatus(byte destination, byte source, byte type, byte p5, ushort p6)
     {
-        var telegram = LinkConnectStatusTelegram(destination, Node, source, type, p5, p6);
-        if (telegram is null)
-        {
-            system.CrashDump();
-            TMLsystem.FatalError(this, "prTGtrxLINK_CONNECT_STATUS: Invalid ConnectType");
-            telegram = LinkConnectStatusTelegram(destination, Node, source, type, p5, p6, baseOnly: true)!;
-        }
-        system.SendMl(telegram);
-    }
-
-    /// <summary>
-    /// Telegram of <see cref="SendLinkConnectStatus"/>. Type 5 (CONNECTED) for video sources 26 bytes, otherwise 20; type 7
-    /// (DISCONNECTED) 20 bytes; type 9 (REJECTED) 18 bytes with reason <paramref name="p6"/>. Other type: null (the original
-    /// then sends the reason field). Name not confirmed in the original.
-    /// </summary>
-    public static byte[]? LinkConnectStatusTelegram(byte destination, byte sender, byte source, byte type, byte p5, ushort p6,
-        bool baseOnly = false)
-    {
-        byte[] t = [destination, sender, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, (byte)MlPayload.LinkConnectStatus, 0x08, type, 0x02, source, 0x00, 0x02, 0x01, 0x00, p5,
+        byte[] t = [destination, Node, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, (byte)MlPayload.LinkConnectStatus, 0x08, type, 0x02, source, 0x00, 0x02, 0x01, 0x00, p5,
             0x00, 0x00, 0x00];
-        if (!baseOnly)
+        switch (type)
         {
-            switch (type)
-            {
-                case (byte)LinkConnectState.Connected when (MlSource)source is MlSource.VTuner1 or MlSource.VTape1 or MlSource.VSat1 or MlSource.VCd1 or MlSource.VAux1 or MlSource.VCamera or MlSource.VCamcorder or MlSource.VDoorCamera or MlSource.VPc1:
-                    Array.Resize(ref t, 0x1A);
-                    t[8] = 0x0E;
-                    t[0x0E] = 1;
-                    t[0x0F] = 0;
-                    t[0x10] = 0;
-                    t[0x11] = 0;
-                    t[0x12] = 0;
-                    t[0x13] = 0;
-                    t[0x14] = 2;
-                    t[0x15] = 0;
-                    t[0x16] = 0;
-                    t[0x17] = 0;
-                    break;
-                case (byte)LinkConnectState.Connected:
-                    break;
-                case (byte)LinkConnectState.Replaced:
-                    t[8] = 0x08;
-                    t[0x0E] = 1;
-                    t[0x0F] = 0;
-                    t[0x10] = p5;
-                    t[0x11] = 0;
-                    break;
-                case (byte)LinkConnectState.Rejected:
-                    Array.Resize(ref t, 0x12);
-                    t[8] = 0x06;
-                    t[0x0E] = (byte)(p6 >> 8);
-                    t[0x0F] = (byte)p6;
-                    break;
-                default:
-                    return null;
-            }
+            case (byte)LinkConnectState.Connected when (MlSource)source is MlSource.VTuner1 or MlSource.VTape1 or MlSource.VSat1 or MlSource.VCd1 or MlSource.VAux1 or MlSource.VCamera or MlSource.VCamcorder or MlSource.VDoorCamera or MlSource.VPc1:
+                Array.Resize(ref t, 0x1A);
+                t[8] = 0x0E;
+                t[0x0E] = 1;
+                t[0x0F] = 0;
+                t[0x10] = 0;
+                t[0x11] = 0;
+                t[0x12] = 0;
+                t[0x13] = 0;
+                t[0x14] = 2;
+                t[0x15] = 0;
+                t[0x16] = 0;
+                t[0x17] = 0;
+                break;
+            case (byte)LinkConnectState.Connected:
+                break;
+            case (byte)LinkConnectState.Replaced:
+                t[8] = 0x08;
+                t[0x0E] = 1;
+                t[0x0F] = 0;
+                t[0x10] = p5;
+                t[0x11] = 0;
+                break;
+            case (byte)LinkConnectState.Rejected:
+                Array.Resize(ref t, 0x12);
+                t[8] = 0x06;
+                t[0x0E] = (byte)(p6 >> 8);
+                t[0x0F] = (byte)p6;
+                break;
+            default:
+                system.CrashDump();
+                TMLsystem.FatalError(this, "prTGtrxLINK_CONNECT_STATUS: Invalid ConnectType");
+                break;
         }
         t[^2] = TPCsources.Sum(t, t.Length - 2);
         t[^1] = 0;
-        return t;
+        system.SendMl(t);
     }
 
     /// <summary>0x41df290 (name not confirmed in the original): LINK_CONNECT_STATUS to every listener of the own link log.</summary>
@@ -1126,34 +1112,20 @@ public sealed class TPCMLmaster : TMLServerBaseComponentWithState
 
     /// <summary>
     /// 0x41df33c "prTGtrxDisconnectSource" ("** Transmitting LINK_CONNECT_COMMAND / DISCONNECT_SIGNAL"): sign off the source
-    /// at the master of the foreign link log.
+    /// at the master of the foreign link log. LINK_CONNECT_COMMAND (0x44, byte 9 = 3) to 0xC1 (mode 2, 3, 7), 0xC0 (4, 5, 6, 8)
+    /// or 0x00. NextEvent 2: 20 bytes, 3: 25 bytes with source <paramref name="p"/>; otherwise 19 bytes (as in the original,
+    /// then too with checksum at byte 17).
     /// </summary>
     private void prTGtrxDisconnectSource(byte source, byte nextEvent, byte p)
     {
         DebugOut("** Transmitting LINK_CONNECT_COMMAND / DISCONNECT_SIGNAL");
-        var telegram = DisconnectSourceTelegram(system.SystemConfiguration, Node, source, nextEvent, p);
-        if (nextEvent is not (2 or 3))
-        {
-            system.CrashDump();
-            TMLsystem.FatalError(this, "prTGtrxDisconnectSource: Invalid NextEvent");
-        }
-        system.SendMl(telegram);
-    }
-
-    /// <summary>
-    /// Telegram of prTGtrxDisconnectSource (name not confirmed in the original): LINK_CONNECT_COMMAND (0x44, byte 9 = 3) to
-    /// 0xC1 (mode 2, 3, 7), 0xC0 (4, 5, 6, 8) or 0x00. NextEvent 2: 20 bytes, 3: 25 bytes with source <paramref name="p"/>;
-    /// otherwise 19 bytes (as in the original, then too with checksum at byte 17).
-    /// </summary>
-    public static byte[] DisconnectSourceTelegram(int systemConfiguration, byte sender, byte source, byte nextEvent, byte p)
-    {
-        byte destination = systemConfiguration switch
+        byte destination = system.SystemConfiguration switch
         {
             2 or 3 or 7 => (byte)MlNode.Am,
             4 or 5 or 6 or 8 => (byte)MlNode.Vm,
             _ => 0x00,
         };
-        byte[] t = [destination, sender, 0x01, (byte)MlTelegramType.CommandB, 0x00, 0x00, 0x00, (byte)MlPayload.LinkConnectStatus, 0x08, (byte)LinkConnectState.Disconnect, 0x02, source, 0x00, 0x02, 0x01, 0x00,
+        byte[] t = [destination, Node, 0x01, (byte)MlTelegramType.CommandB, 0x00, 0x00, 0x00, (byte)MlPayload.LinkConnectStatus, 0x08, (byte)LinkConnectState.Disconnect, 0x02, source, 0x00, 0x02, 0x01, 0x00,
             nextEvent, 0x00, 0x00];
         switch (nextEvent)
         {
@@ -1175,22 +1147,22 @@ public sealed class TPCMLmaster : TMLServerBaseComponentWithState
         }
         t[^2] = TPCsources.Sum(t, t.Length - 2);
         t[^1] = 0;
-        return t;
+        if (nextEvent is not (2 or 3))
+        {
+            system.CrashDump();
+            TMLsystem.FatalError(this, "prTGtrxDisconnectSource: Invalid NextEvent");
+        }
+        system.SendMl(t);
     }
 
     /// <summary>0x41df614 (name not confirmed in the original): answer to the link log query (payload 0x30), without source 12 bytes.</summary>
-    private void SendLinkLogAnswer(byte destination, byte source) =>
-        system.SendMl(LinkLogAnswerTelegram(destination, Node, source));
-
-    /// <summary>Telegram of 0x41df614. Name not confirmed in the original.</summary>
-    public static byte[] LinkLogAnswerTelegram(byte destination, byte sender, byte source) =>
-        source == 0
-            ? MasterLinkTelegram.Finish([destination, sender, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, (byte)MlPayload.ActiveSourceLog, 0x00, 0x04])
-            : MasterLinkTelegram.Finish([destination, sender, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, (byte)MlPayload.ActiveSourceLog, 0x02, 0x06, 0x08, source]);
-
-    /// <summary>Answer to RECORD_COMMAND: RECORDING_IMPOSSIBLE (0x24, byte 13 = 0x20). Name not confirmed in the original.</summary>
-    public static byte[] RecordingImpossibleTelegram(byte destination, byte sender, byte a, byte b) =>
-        MasterLinkTelegram.Finish([destination, sender, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, 0x24, 0x04, 0x04, 0x01, a, b, 0x20]);
+    private void SendLinkLogAnswer(byte destination, byte source)
+    {
+        byte[] t = source == 0
+            ? [destination, Node, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, (byte)MlPayload.ActiveSourceLog, 0x00, 0x04]
+            : [destination, Node, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, (byte)MlPayload.ActiveSourceLog, 0x02, 0x06, 0x08, source];
+        system.SendMl([.. t, (byte)t.Sum(b => b), 0x00]);
+    }
 
     /// <summary>VMT +0x70, 0x41df8ec (name not confirmed in the original): telegrams to this master.</summary>
     public void TGprocess(byte[] tg)
@@ -1212,7 +1184,9 @@ public sealed class TPCMLmaster : TMLServerBaseComponentWithState
         {
             if (DebugEnabled)
                 DebugOut("RECORD_COMMAND_1 received. Replying RECORDING_IMPOSSIBLE");
-            system.SendMl(RecordingImpossibleTelegram(tg[1], Node, At(tg, 11), At(tg, 12)));
+            // Answer RECORDING_IMPOSSIBLE (0x24, byte 13 = 0x20).
+            byte[] t = [tg[1], Node, 0x01, (byte)MlTelegramType.Status, 0x00, 0x00, 0x00, 0x24, 0x04, 0x04, 0x01, At(tg, 11), At(tg, 12), 0x20];
+            system.SendMl([.. t, (byte)t.Sum(b => b), 0x00]);
         }
         // LINK_CONNECT_COMMAND.
         if (l >= 11 && tg[3] == (byte)MlTelegramType.CommandB && tg[6] == 0 && tg[7] == (byte)MlPayload.SourceRequest && tg[8] >= 2 && tg[9] == 1)
@@ -1408,16 +1382,23 @@ public sealed class TPCSLhandler : TMLServerBaseComponentWithState
     {
         if (registry.RegReadInt(TMLserverSettings.BeoLinkPC, "TXStandbyOnClose", 0) != 1)
             return;
-        system.SendMl(MasterLinkTelegram.Finish([destination, 0xC2, 0x01, (byte)MlTelegramType.Status, 0x00, source, 0x00, (byte)MlPayload.StandbySoft, 0x01, 0x05, 0x02]));
+        byte[] t = [destination, 0xC2, 0x01, (byte)MlTelegramType.Status, 0x00, source, 0x00, (byte)MlPayload.StandbySoft, 0x01, 0x05, 0x02];
+        system.SendMl([.. t, (byte)t.Sum(b => b), 0x00]);
     }
 
     /// <summary>0x41e1b28 (name not confirmed in the original): SOURCE_CONNECT_STATUS (0x6C, byte 9 = 8), 13 bytes.</summary>
-    public static byte[] SourceConnectStatusTelegram(byte destination, byte source, byte p) =>
-        MasterLinkTelegram.Finish([destination, 0xC2, 0x01, (byte)MlTelegramType.Status, 0x00, source, 0x00, 0x6C, 0x01, 0x08, p]);
+    public static byte[] SourceConnectStatusTelegram(byte destination, byte source, byte p)
+    {
+        byte[] t = [destination, 0xC2, 0x01, (byte)MlTelegramType.Status, 0x00, source, 0x00, 0x6C, 0x01, 0x08, p];
+        return [.. t, (byte)t.Sum(b => b), 0x00];
+    }
 
     /// <summary>0x41e1b9c (name not confirmed in the original): SOURCE_CONNECT_STATUS with signal type, 14 bytes (P2, P3 unused).</summary>
-    public static byte[] SourceConnectStatusTelegram(byte destination, byte source, byte p1, byte p4) =>
-        MasterLinkTelegram.Finish([destination, 0xC2, 0x01, (byte)MlTelegramType.Status, 0x00, source, 0x00, 0x6C, 0x02, 0x08, p1, p4]);
+    public static byte[] SourceConnectStatusTelegram(byte destination, byte source, byte p1, byte p4)
+    {
+        byte[] t = [destination, 0xC2, 0x01, (byte)MlTelegramType.Status, 0x00, source, 0x00, 0x6C, 0x02, 0x08, p1, p4];
+        return [.. t, (byte)t.Sum(b => b), 0x00];
+    }
 
     /// <summary>0x41e2160 (name not confirmed in the original): source of the first distributing own device, otherwise 0.</summary>
     public byte SourceOfDistributing() => devices.FirstOrDefault(d => d.Distributing)?.Source ?? 0;
