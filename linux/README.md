@@ -1,6 +1,6 @@
 # BeoPort on Linux
 
-The files in this folder set up USB access to the B&O BeoPort (USB ID `0cd4:0101`). They come with every Linux download of `BeoPort.Cli` and `MLsrv.Native`.
+The files in this folder set up USB access to the B&O BeoPort (USB ID `0cd4:0101`). They come with every Linux download.
 
 | File | Purpose |
 |---|---|
