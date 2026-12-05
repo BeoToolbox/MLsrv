@@ -53,6 +53,7 @@ jobs:
         run: |
           foreach ($p in @(@("dotnetnative/out/${{ matrix.rid }}", "BeoPort.Cli"), @("dotnetnative/out/${{ matrix.rid }}-lib", "MLsrv.Native"))) {
             Remove-Item "$($p[0])/*.pdb", "$($p[0])/*.dbg", "$($p[0])/*.dSYM" -Recurse -ErrorAction SilentlyContinue
+            if ("${{ runner.os }}" -eq "Linux") { Copy-Item linux/* $p[0] }   # USB setup: udev rule, script, readme
             Compress-Archive -Path "$($p[0])/*" -DestinationPath "$($p[1])-${{ matrix.rid }}.zip"
           }
 

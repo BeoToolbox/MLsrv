@@ -1,0 +1,2 @@
+# B&O BeoPort (USB 0cd4:0101): let every user open the box, not only root.
+SUBSYSTEM=="usb", ATTR{idVendor}=="0cd4", ATTR{idProduct}=="0101", MODE="0666"
