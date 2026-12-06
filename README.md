@@ -2,20 +2,20 @@
 
 MLsrv is the device layer for the Bang & Olufsen **BeoPort** box ("BeoLink PC 2", USB `0CD4:0101`). The box connects a PC to a Bang & Olufsen Masterlink (ML) system. MLsrv talks to it over USB: it selects sources, sets volume and sound, switches speakers and routing, and reports what happens on the link.
 
-It is a rebuild of the Masterlink part of the original B&O program `BeoIpcML.exe`. It uses the original's module and class names (`TMLserverAdmin`, `TMLcentralSources`, `BOaudio`, …), so its behaviour can be checked against the original binary.
+It is a rebuild of the Masterlink part of the original B&O program `BeoIpcML.exe`, reverse engineered from the original binary and kept as close to it as possible: the same module and class names (`TMLserverAdmin`, `TMLcentralSources`, `BOaudio`, …), the same methods, the same order of steps and the same telegrams. So every part of its behaviour can be checked against the original. Where it deviates on purpose, a comment in the code says so.
 
 ## Why this exists
 
-The original BeoPort software reaches the box through its own kernel driver, `beopcusb.sys`. It is version 3.0.0.1, from 2002. There is no ARM64 build of it, and Windows cannot emulate kernel drivers. So on Windows on ARM the original software starts but never connects to the box. It has not been checked whether the old driver still loads on current x64 Windows 11.
+The original BeoPort software runs on Windows only, and only with its own kernel driver, `beopcusb.sys` (version 3.0.0.1, from 2002). On Windows 11 on Intel/AMD PCs (x64) the original still works with the box; if all you want is BeoPlayer on such a PC, use the original. On Windows on ARM it does not: there is no ARM64 build of the driver, and Windows cannot emulate kernel drivers.
 
-The driver adds no protocol of its own; it only passes the USB transfers through. MLsrv therefore uses a generic USB stack instead of a B&O driver: WinUSB on Windows, libusb on Linux. It uses both through [LibUsbDotNet](https://www.nuget.org/packages/LibUsbDotNet).
+MLsrv frees the Masterlink logic from that driver and from Windows. The driver adds no protocol of its own; it only passes the USB transfers through. MLsrv therefore uses a generic USB stack instead of a B&O driver: WinUSB on Windows, libusb on Linux and macOS. It runs on Windows (x64 and ARM64), Linux (x64 and ARM64, for example a Raspberry Pi) and macOS.
 
-In the original, the Masterlink logic is compiled into `BeoIpcML.exe`. Here it is a separate library, so that any program can use it:
+In the original, the Masterlink logic is compiled into `BeoIpcML.exe`. Here it is a separate library, so that your own projects can use it, too: a home automation bridge, a web or app remote, a script on a small Linux board. Nothing of the B&O software is needed. Current uses:
 
 | Consumer | Uses MLsrv for |
 |---|---|
 | [BeoControl](https://github.com/BeoToolbox/BeoControl) (`Pc2Adapter`) | PC2 device in BeoControl (TUI, Blazor, MAUI) |
-| BeoPort (`BeoIpcML.exe` rebuild) | Runs the original B&O BeoPlayer software with the box |
+| BeoPort (`BeoIpcML.exe` rebuild) | Runs the original B&O BeoPlayer software with the box on Windows on ARM |
 | `BeoPort.Cli` / `beoport-cli` (this repository) | Controls the box from a terminal on any platform |
 
 ## The libraries
@@ -143,13 +143,21 @@ Only one program can have the box open at a time. Quit BeoPlayer, BeoControl, or
 
 ### Windows (x64 and ARM64)
 
-The box has to use the WinUSB driver that ships with Windows; it must not use the old B&O driver.
+The box has to use the WinUSB driver that ships with Windows; it must not use the old B&O driver. Plug in the box and double-click `install-usb.cmd`; it starts `install-usb.ps1` with administrator rights and binds the box to WinUSB:
+
+```powershell
+.\install-usb.cmd
+```
+
+Both files are in the folder [`windows`](windows) and in every Windows download. [`windows/README.md`](windows/README.md) has the details.
+
+Alternatively, by hand:
 
 1. Plug in the box and open **Device Manager**.
 2. Right-click the box and choose **Update driver** → **Browse my computer** → **Let me pick from a list**.
 3. Choose **Universal Serial Bus devices** → **WinUsb Device** and confirm.
 
-The setting belongs to that USB port. If you plug the box into another port, repeat the steps. Zadig did not work on Windows on ARM; this manual way did. The BeoPort setup can also do this step for you.
+The setting belongs to that USB port. If you plug the box into another port, run the script or the steps again. Zadig did not work on Windows on ARM; this manual way did. The BeoPort setup can also do this step for you.
 
 ### Linux
 
@@ -169,7 +177,7 @@ Then unplug the box and plug it in again. Without the rule, only root can open t
 
 `BeoPort.Cli` controls the box through MLsrvControl; the development commands (`/send`, `/poke`, `/ir`) go directly to MLsrv. It needs no B&O software.
 
-**Download (no .NET needed):** every [release](https://github.com/BeoToolbox/MLsrv/releases) has the C++ build for each platform: `MLsrv.Cpp-win-x64.zip`, `-win-arm64`, `-linux-x64`, `-linux-arm64`, `-osx-arm64`, with `beoport-cli` and the C libraries. Unpack it and run `beoport-cli`. On Linux, run the included `install-usb.sh` once (see above).
+**Download (no .NET needed):** every [release](https://github.com/BeoToolbox/MLsrv/releases) has the C++ build for each platform: `MLsrv.Cpp-win-x64.zip`, `-win-arm64`, `-linux-x64`, `-linux-arm64`, `-osx-arm64`, with `beoport-cli` and the C libraries. Unpack it and run `beoport-cli`. Run the included USB setup once (see above): `install-usb.cmd` on Windows, `install-usb.sh` on Linux.
 
 **From source (.NET 11 SDK):**
 
