@@ -133,6 +133,24 @@ public sealed class TPCsources : TMLServerBaseComponentWithState
         }
     }
 
+    /// <summary>
+    /// Destructor 0x41ddea0: free SLhandler (+0x90), VideoMaster (+0x8c), AudioMaster (+0x88), the devices +0xa8 … +0x94 and
+    /// the device list (+0x48). The devices +0xac … +0xb8 are not freed in the original.
+    /// </summary>
+    public void Destroy()
+    {
+        SLhandler?.Destroy();
+        VideoMaster?.Destroy();
+        AudioMaster?.Destroy();
+        Dvd?.Destroy();
+        Radio.Destroy();
+        Music.Destroy();
+        Tv?.Destroy();
+        Cd.Destroy();
+        Sound.Destroy();
+        devices.Clear();
+    }
+
     // CD with SystemConfiguration 4–8: source 0x8E, key 0x7A.
     private void ChangeCd()
     {
@@ -157,12 +175,6 @@ public sealed class TPCsources : TMLServerBaseComponentWithState
         devices.Add(device);
         return device;
     }
-
-    /// <summary>
-    /// Registry "SystemConfiguration" (TMLsystem +0x24). Rebuild-specific shortcut for the IPC units; TPCsources itself
-    /// reads it via the system.
-    /// </summary>
-    public int SystemConfiguration => system.SystemConfiguration;
 
     /// <summary>Field +0x44 MitSL (interface group system: TSystem.Connected reads it for Option[2]).</summary>
     public bool WithSl => withSl;
@@ -526,6 +538,16 @@ public sealed class TPCMLmaster : TMLServerBaseComponentWithState
         ActiveSourceDefaultForce = true;
         usuTimer = new TTimer { Interval = 600, Enabled = false, OnTimer = OnUsuTimer };
         disconnectTimer = new TTimer { Interval = 2000, Enabled = false, OnTimer = OnDisconnectTimer };
+    }
+
+    /// <summary>
+    /// Destructor 0x41ded64: free the device list (+0x58), the disconnect timer (+0x48) and the USU timer (+0x44).
+    /// </summary>
+    public void Destroy()
+    {
+        devices.Clear();
+        disconnectTimer.Enabled = false;
+        usuTimer.Enabled = false;
     }
 
     /// <summary>Own node 0xC0/0xC1 (field +0x50).</summary>
@@ -1301,6 +1323,14 @@ public sealed class TPCSLhandler : TMLServerBaseComponentWithState
         this.registry = registry;
         Node = 0xC2;
         ReadScreenSettings();
+    }
+
+    /// <summary>
+    /// Destructor 0x41e1820: free the device list (+0x54).
+    /// </summary>
+    public void Destroy()
+    {
+        devices.Clear();
     }
 
     /// <summary>Field +0x50, always 0xC2.</summary>

@@ -46,6 +46,12 @@ TBOaudio::TBOaudio(TMLsystem* system, TMLserverSettings& registry) : system(syst
     FMixerPriority = registry.RegReadInt(Key, "MixerPriority", 100);
 }
 
+void TBOaudio::Destroy()
+{
+    adjustTimer.Enabled(false);
+    displayTimer.Enabled(false);
+}
+
 void TBOaudio::DoChanged()
 {
     OnSound();

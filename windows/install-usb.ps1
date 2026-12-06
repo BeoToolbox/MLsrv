@@ -235,7 +235,7 @@ public static class BeoPortWinUsb
 
 try {
     [BeoPortWinUsb]::Install() | ForEach-Object { Write-Host $_ }
-    Write-Host 'Done. Quit BeoPlayer or any other program that uses the box before you start BeoPort.Cli.'
+    Write-Host 'Done. Quit BeoPlayer or any other program that uses the box before you start beoport-cli.'
 }
 catch {
     $e = $_.Exception

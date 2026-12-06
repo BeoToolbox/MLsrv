@@ -5,10 +5,12 @@
 #include "TestRunner.h"
 
 #include "HWpstOfc.h"
+#include "MLsrvAdm.h"
 #include "MLsrvSSK.h"
 #include "MLsystem.h"
 
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -24,9 +26,10 @@ public:
     std::vector<std::string> Warnings;
     THWpostOffice PostOffice{false, false, true, true, 500, 1, 0x29, 3};
     TMLserverStateStack Stack{&PostOffice};
+    TMLserverSettings Settings;
     TMLsystem System;
 
-    explicit Rig(int conf = 3) : System(false, &PostOffice, &Stack, conf, false, true, 1)
+    explicit Rig(int conf = 3) : System(false, &PostOffice, &Stack, conf, false, true, Settings)
     {
         Capture(PostOffice, sent);
         PostOffice.OnWarning += [this](TObject*, int code, const std::string& text) {
@@ -122,6 +125,26 @@ public:
         Sent();
     }
 };
+
+// The queue of the state stack is an internal field in the original (+0x2c); the tests read it from GetText (+0x48),
+// one line per waiting request after the heading.
+inline std::vector<std::string> Queue(TMLserverStateStack& stack)
+{
+    std::string text;
+    stack.GetText(text);
+    std::istringstream in(text);
+    std::vector<std::string> lines;
+    std::string line;
+    std::getline(in, line);
+    while (std::getline(in, line))
+    {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (!line.empty())
+            lines.push_back(line);
+    }
+    return lines;
+}
 
 // Master's reply to the query: status 0x14, payload 0x04, byte 9 = 4.
 inline std::vector<uint8_t> MasterAnswer(uint8_t to, uint8_t master)

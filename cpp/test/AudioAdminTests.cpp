@@ -340,3 +340,12 @@ TEST(AudioAdminTests, ProxyOptionData_NoneOutsideRange)
 {
     CHECK(!TUSBMLproxy::OptionData(0).has_value());
 }
+
+// Destructor 0x421029c and the destructors of the sub-objects run without box; the queue of the state stack is empty.
+TEST(AudioAdminTests, Dispose_FreesTheSubObjects)
+{
+    TMLserverSettings registry;
+    TMLserverAdmin admin(false, false, true, true, 500, 1, 0x29, true, false, 4, 1, 0, false, true, registry);
+    admin.Dispose();
+    CHECK(MLsystemTests::Queue(admin.StateStack()).empty());
+}

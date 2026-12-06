@@ -26,7 +26,7 @@ If the script fails, the Device Manager does the same:
 
 ## Run
 
-`BeoPort.Cli` downloads: double-click `BeoPort.Cli.exe`, or start it in a terminal. `/help` lists the commands. No .NET runtime is needed.
+`MLsrv.Cpp` downloads: double-click `beoport-cli.exe`, or start it in a terminal. `/help` lists the commands. No .NET runtime is needed.
 
 Only one program can have the box open at a time; otherwise you get `USB Device not found`.
 

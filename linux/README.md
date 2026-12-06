@@ -22,8 +22,8 @@ The script uses `apt-get`, so it fits Debian, Ubuntu and Raspberry Pi OS. On oth
 ## Run
 
 ```bash
-chmod +x BeoPort.Cli
-./BeoPort.Cli
+chmod +x beoport-cli
+./beoport-cli
 ```
 
 `/help` lists the commands. No .NET runtime is needed.

@@ -216,7 +216,13 @@ public:
     /// <summary>VMT +0x34, 0x42103d0: also post office.</summary>
     void SetDebugDetail(bool value) override;
 
-    /// <summary>Like destructor 0x421029c free the post office (close the box).</summary>
+    /// <summary>
+    /// Destructor 0x421029c ("Destroy BEGIN/END"): free PCsources (+0x50), CentralSources (+0x4c), BOaudio (+0x54),
+    /// MLsystem (+0x48), PostOffice (+0x44, closes the box), the timers +0x60 and +0x5c, StateStack (+0x40), the window
+    /// handle (+0x6c, DeallocateHWnd; no window in the rebuild) and the sender list (+0x70). The inherited
+    /// TComponent.Destroy then frees the owned components in reverse order of creation: the key release timer (+0x64,
+    /// Owner = self at 0x42100be) and PLmsgCtr (+0x58, Owner = self at 0x420fd63).
+    /// </summary>
     void Dispose();
 
     // ---- Start/Stop ----

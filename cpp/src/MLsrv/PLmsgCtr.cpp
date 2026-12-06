@@ -49,6 +49,11 @@ TPLmsgCtr::TPLmsgCtr(TMLserverAdmin* owner, TBOaudio* audio, TPCsources* pcSourc
     FStaticPLAdr = registry.RegReadInt(TMLserverSettings::BeoLinkPC, "StaticPLAdr", 0);
 }
 
+void TPLmsgCtr::Destroy()
+{
+    timer.Enabled(false);
+}
+
 void TPLmsgCtr::AddBits(uint8_t value, uint8_t count)
 {
     for (int i = 0; i < count; i++)

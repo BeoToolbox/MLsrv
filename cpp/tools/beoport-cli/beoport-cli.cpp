@@ -1,7 +1,7 @@
 // C++ port of dotnet/tools/BeoPort.Cli (Program.cs, Commands.cs, ConsoleUi.cs, MLsrvConfig.cs) in one file.
 // Development tool: operates the box directly via the device layer (MLsrv), without BeoIpc.
 // Without arguments interactive (log at the top, input at the bottom); otherwise every argument is a command, run in
-// order, then the program ends. Example: BeoPort.Cli "/radio" "/wait 3000" "/status"
+// order, then the program ends. Example: beoport-cli "/radio" "/wait 3000" "/status"
 // C++ port: uses MLsrv only through its C interfaces (mlsrv.h, mlsrvcontrol.h); calls of mlsrv.h on the admin run in
 // the box thread of MLsrvControl (mlsrvcontrol_Post), as in C# (control.Post).
 #include "mlsrv.h"
@@ -21,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <regex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -935,10 +936,17 @@ public:
             [this](const Args& a) { Sound(a, mlsrvcontrol_TrebleUp, mlsrvcontrol_TrebleDown, mlsrv_TBOaudio_TrebleChange); });
         Add("balance", {}, "+|-|<n>", "Balance", true,
             [this](const Args& a) { Sound(a, mlsrvcontrol_BalanceRight, mlsrvcontrol_BalanceLeft, mlsrv_TBOaudio_BalanceChange); });
-        Add("loudness", {}, "on|off", "Loudness", true, [this](const Args& a) { mlsrvcontrol_SetLoudness(control, OnOff(a, 0)); });
+        Add("loudness", {}, "on|off", "Loudness", true, [this](const Args& a) {
+            const int on = OnOff(a, 0);
+            if (SoundOn())
+                mlsrvcontrol_SetLoudness(control, on);
+        });
         Add("mute", {}, "speaker|hp on|off", "Mute speakers or headphones", true, [this](const Args& a) { Mute(a); });
         Add("sound", {}, "", "Request sound values from the device", true,
-            [this](const Args&) { Box([](mlsrv_TMLserverAdmin* x) { mlsrv_TBOaudio_RequestSound(mlsrv_TMLserverAdmin_get_BOaudio(x)); }); });
+            [this](const Args&) {
+                if (SoundOn())
+                    Box([](mlsrv_TMLserverAdmin* x) { mlsrv_TBOaudio_RequestSound(mlsrv_TMLserverAdmin_get_BOaudio(x)); });
+            });
         Add("powerlink", {}, "on|off", "PowerLink power", true, [this](const Args& a) {
             const int on = OnOff(a, 0);
             Box([on](mlsrv_TMLserverAdmin* x) { mlsrv_TBOaudio_SetPowerLinkPower(mlsrv_TMLserverAdmin_get_BOaudio(x), on); });
@@ -960,9 +968,13 @@ public:
             Box([](mlsrv_TMLserverAdmin* x) { mlsrv_TUSBMLproxy_RequestDeviceID(mlsrv_THWpostOffice_get_USBproxy(mlsrv_TMLserverAdmin_get_PostOffice(x))); });
         });
         Add("clock", {}, "", "Request the clock", true, [this](const Args&) {
-            Box([](mlsrv_TMLserverAdmin* x) {
-                if (auto clock = mlsrv_TMLsystem_get_AutoClock(mlsrv_TMLserverAdmin_get_MLsystem(x)))
+            Box([this](mlsrv_TMLserverAdmin* x) {
+                const auto system = mlsrv_TMLserverAdmin_get_MLsystem(x);
+                if (auto clock = mlsrv_TMLsystem_get_AutoClock(system))
                     mlsrv_TAutoClock_RequestClock(clock);
+                else
+                    this->ui.WriteLine("No clock with SystemConfiguration " + std::to_string(mlsrv_TMLsystem_get_SystemConfiguration(system))
+                                 + " (only 1, 4, 5, 6, 8).", "31");
             });
         });
 
@@ -1088,10 +1100,15 @@ public:
         auto postOffice = mlsrv_TMLserverAdmin_get_PostOffice(admin);
         auto central = mlsrv_TMLserverAdmin_get_CentralSources(admin);
         mlsrv_TMLcentralSources_set_OriginalCompatibility(central, attachedConfig->CompatibilityMode ? 1 : 0);
-        mlsrv_TUSBMLproxy_Telegram(mlsrv_THWpostOffice_get_USBproxy(postOffice), OnTelegram, this);
+        // The telegrams come as debug lines "TX: … [Raw …]" / "RX: … [Raw …]" of the USB proxy (only with Debug on).
+        auto proxy = reinterpret_cast<mlsrv_TMLServerBaseObject*>(mlsrv_THWpostOffice_get_USBproxy(postOffice));
+        mlsrv_TMLServerBaseObject_SetDebug(proxy, 1);
+        mlsrv_TMLServerBaseObject_OnDebug(proxy, OnProxyDebug, this);
         mlsrv_THWpostOffice_OnWarning(postOffice, OnWarning, this);
         mlsrv_THWpostOffice_OnConnectedChanged(postOffice, OnStatusChanged, this);
         mlsrv_THWpostOffice_OnInitChanged(postOffice, OnStatusChanged, this);
+        mlsrvcontrol_ThreadException(control, OnThreadException, this);
+        mlsrvcontrol_SetCallbacks(control, this, nullptr, nullptr, OnSound, nullptr);
         mlsrv_TMLcentralSources_OnActiveSourceChange(central, OnActiveSourceChange, this);
         Box(mlsrv_TMLserverAdmin_Start);
         UpdateStatus();
@@ -1206,7 +1223,7 @@ private:
             "  /config                           Show all settings",
             "  /config beoport <name> <value>    BeoPort settings",
             "      compat on|off                 behave exactly like the original B&O software",
-            "      UseUSB, SystemConfiguration … start values of BeoPort.Cli",
+            "      UseUSB, SystemConfiguration … start values of beoport-cli",
             "  /config bo <name> <value>         B&O system settings",
             "      volume, bass, treble, balance, loudness",
             "  Changes take effect after /restart.",
@@ -1250,13 +1267,38 @@ private:
         }, new std::function<void()>(std::move(command)));
     }
 
+    // C++ port: C# throws an exception of MLsrv in the action into TMLserverControl.ThreadException; mlsrv.h keeps it for
+    // mlsrv_LastError instead, so the action reports it the same way.
     void Box(std::function<void(mlsrv_TMLserverAdmin*)> action)
     {
         auto a = admin;
-        Post([a, action = std::move(action)] { action(a); });
+        Post([this, a, action = std::move(action)] {
+            action(a);
+            const auto size = mlsrv_LastError(nullptr, 0);
+            if (size < 0)
+                return;
+            std::string message(static_cast<size_t>(size), '\0');
+            mlsrv_LastError(message.data(), size);
+            message.resize(static_cast<size_t>(size) - 1);
+            OnThreadException(this, message.c_str());
+        });
     }
 
     // ---- events from the box thread ----
+
+    static void OnSound(void* ctx)
+    {
+        auto self = static_cast<Commands*>(ctx);
+        const auto c = self->control;
+        self->ui.WriteLine("Sound: volume " + std::to_string(mlsrvcontrol_Volume(c)) + ", bass " + std::to_string(mlsrvcontrol_Bass(c))
+                           + ", treble " + std::to_string(mlsrvcontrol_Treble(c)) + ", balance " + std::to_string(mlsrvcontrol_Balance(c))
+                           + ", loudness " + (mlsrvcontrol_Loudness(c) ? "on" : "off"), "1");
+    }
+
+    static void OnThreadException(void* ctx, const char* message)
+    {
+        static_cast<Commands*>(ctx)->ui.WriteLine(std::string("Error: ") + (message != nullptr ? message : ""), "31");
+    }
 
     static void OnStatusChanged(void* ctx, mlsrv_Object*)
     {
@@ -1275,9 +1317,18 @@ private:
         static_cast<Commands*>(ctx)->ui.WriteLine("WARNING " + std::to_string(code) + ": " + (text != nullptr ? text : ""), "33");
     }
 
-    static void OnTelegram(void* ctx, const char* direction, const uint8_t* data, int32_t length)
+    static void OnProxyDebug(void* ctx, mlsrv_Object*, const char* line)
     {
-        static_cast<Commands*>(ctx)->Log(direction != nullptr ? direction : "", std::vector<uint8_t>(data, data + length));
+        static const std::regex telegramLine(R"(: (TX|RX): (?!IGNORING).*\[Raw ([0-9A-F ]*)\]$)");
+        std::cmatch m;
+        if (line == nullptr || !std::regex_search(line, m, telegramLine))
+            return;
+        std::vector<uint8_t> bytes;
+        std::istringstream hex(m[2].str());
+        std::string b;
+        while (hex >> b)
+            bytes.push_back(static_cast<uint8_t>(std::stoi(b, nullptr, 16)));
+        static_cast<Commands*>(ctx)->Log(m[1].str(), bytes);
     }
 
     // ---- commands ----
@@ -1332,6 +1383,8 @@ private:
     void Sound(const Args& args, void (*up)(mlsrvcontrol*), void (*down)(mlsrvcontrol*), void (*set)(mlsrv_TBOaudio*, uint8_t))
     {
         const auto& a = Arg(args, 0);
+        if (!SoundOn())
+            return;
         if (a == "+")
             up(control);
         else if (a == "-")
@@ -1341,6 +1394,15 @@ private:
             const auto v = static_cast<uint8_t>(Number(args, 0));
             Box([set, v](mlsrv_TMLserverAdmin* x) { set(mlsrv_TMLserverAdmin_get_BOaudio(x), v); });
         }
+    }
+
+    // TBOaudio sends sound telegrams only while audio is active (0x41e77b8 and the setters); otherwise say why nothing happens.
+    bool SoundOn()
+    {
+        if (mlsrv_TBOaudio_get_SoundActive(mlsrv_TMLserverAdmin_get_BOaudio(admin)))
+            return true;
+        ui.WriteLine("No source active – sound commands need a running source.", "31");
+        return false;
     }
 
     void Mute(const Args& args)
@@ -1474,7 +1536,7 @@ private:
     }
 
     // USB frame (60, length, service|object, data, 61) and, for ML, the Master Link header as text.
-    // C++ port: the enums of MLsrv (UsbService, UsbObject, MlNode, MlTelegramType) are not part of mlsrv.h, so their
+    // C++ port: mlsrv.h has the enums of MLsrv (UsbService, UsbObject, MlNode, MlTelegramType) as values only, so their
     // names are listed here; C# FormatException is std::runtime_error.
     static std::string Parsed(const std::vector<uint8_t>& bytes)
     {
@@ -1603,7 +1665,7 @@ int main(int argc, char** argv)
         else
         {
             commands.EnsureStarted();
-            ui.WriteLine("BeoPort.Cli – /help lists the commands", "1");
+            ui.WriteLine("beoport-cli – /help lists the commands", "1");
             while (!commands.Exit)
             {
                 const auto line = ui.ReadLine([&](const std::string& text) { return commands.Complete(text); });

@@ -33,18 +33,44 @@ TMLcentralSources::TMLcentralSources(uint8_t internetSwitch, TMLsystem* system) 
     for (auto device : devices)
     {
         device->OnActiveChange += [this](TObject* sender) { DeviceActiveChange(sender); };
-        device->OnMuteByMaster += [this](TObject* sender, bool value) { OnMuteByMaster(sender, value); };
-        device->OnReplaced += [this](TObject* sender, bool value) { OnReplaced(sender, value); };
-        device->OnStateChange += [this](TObject* sender) { DoOnStateChange(sender); };
-        device->OnStandby += [this](TObject* sender) { OnStandby(sender); };
-        device->OnReselected += [this](TObject* sender) { OnReselected(sender); };
-        device->OnHardStandbyFail += [this](TObject* sender) { OnHardStandbyFail(sender); };
-        device->OnConnectionChange += [this](TObject* sender) { OnConnectionChange(sender); };
-        device->OnSelectRejected += [this](TObject* sender, uint8_t code) { OnSelectRejected(sender, code); };
-        device->OnNetSourceReplaced += [this](TObject* sender, uint8_t source) { OnNetSourceReplaced(sender, source); };
-        device->OnSystemStatus += [this](TObject* sender) { OnSystemStatus(sender); };
+        device->OnMuteByMaster += [this](TObject* sender, bool value) { DeviceMuteByMaster(sender, value); };
+        device->OnReplaced += [this](TObject* sender, bool value) { DeviceReplaced(sender, value); };
+        device->OnStateChange += [this](TObject* sender) { DeviceStateChange(sender); };
+        device->OnStandby += [this](TObject* sender) { DeviceStandby(sender); };
+        device->OnReselected += [this](TObject* sender) { DeviceReselected(sender); };
+        device->OnHardStandbyFail += [this](TObject* sender) { DeviceHardStandbyFail(sender); };
+        device->OnConnectionChange += [this](TObject* sender) { DeviceConnectionChange(sender); };
+        device->OnSelectRejected += [this](TObject* sender, uint8_t code) { DeviceSelectRejected(sender, code); };
+        device->OnNetSourceReplaced += [this](TObject* sender, uint8_t source) { DeviceNetSourceReplaced(sender, source); };
+        device->OnSystemStatus += [this](TObject* sender) { DeviceSystemStatus(sender); };
     }
-    FListenIn->OnStateChange += [this](TObject* sender) { DoOnStateChange(sender); };
+    FListenIn->OnStateChange += [this](TObject* sender) { DeviceStateChange(sender); };
+}
+
+void TMLcentralSources::Destroy()
+{
+    FListenIn->Destroy();
+    FRadio->Destroy();
+    FCd->Destroy();
+    FAtape->Destroy();
+    if (FTv)
+        FTv->Destroy();
+    if (FVtape)
+        FVtape->Destroy();
+    if (FVtape2)
+        FVtape2->Destroy();
+    if (FVaux)
+        FVaux->Destroy();
+    if (FSat)
+        FSat->Destroy();
+    FNradio->Destroy();
+    FNmusic->Destroy();
+    if (FDvd)
+        FDvd->Destroy();
+    FAaux->Destroy();
+    if (FDoorCamera)
+        FDoorCamera->Destroy();
+    devices.clear();
 }
 
 TMLcentralSources::~TMLcentralSources() = default;
@@ -200,6 +226,56 @@ uint8_t TMLcentralSources::GetLinkBits()
     for (auto device : devices)
         bits |= device->GetLinkBits();
     return static_cast<uint8_t>(bits);
+}
+
+void TMLcentralSources::DeviceMuteByMaster(TObject* sender, bool value)
+{
+    OnMuteByMaster(sender, value);
+}
+
+void TMLcentralSources::DeviceReplaced(TObject* sender, bool value)
+{
+    OnReplaced(sender, value);
+}
+
+void TMLcentralSources::DeviceStateChange(TObject* sender)
+{
+    DoOnStateChange(sender);
+}
+
+void TMLcentralSources::DeviceStandby(TObject* sender)
+{
+    OnStandby(sender);
+}
+
+void TMLcentralSources::DeviceReselected(TObject* sender)
+{
+    OnReselected(sender);
+}
+
+void TMLcentralSources::DeviceHardStandbyFail(TObject* sender)
+{
+    OnHardStandbyFail(sender);
+}
+
+void TMLcentralSources::DeviceConnectionChange(TObject* sender)
+{
+    OnConnectionChange(sender);
+}
+
+void TMLcentralSources::DeviceSelectRejected(TObject* sender, uint8_t code)
+{
+    OnSelectRejected(sender, code);
+}
+
+void TMLcentralSources::DeviceNetSourceReplaced(TObject* sender, uint8_t source)
+{
+    OnNetSourceReplaced(sender, source);
+}
+
+void TMLcentralSources::DeviceSystemStatus(TObject* sender)
+{
+    OnSystemStatus(sender);
 }
 
 void TMLcentralSources::DeviceActiveChange(TObject* sender)

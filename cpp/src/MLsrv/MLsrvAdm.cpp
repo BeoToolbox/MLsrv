@@ -122,7 +122,7 @@ TMLserverAdmin::TMLserverAdmin(bool debug, bool debugAll, bool useUsb, bool useG
     FStateStack->Register(this);
 
     FMLsystem = std::make_unique<TMLsystem>(DebugEnabled(), FPostOffice.get(), FStateStack.get(), systemConfiguration,
-        disablePCNavigator, fKeyBox, internetSwitch);
+        disablePCNavigator, fKeyBox, registry);
     FMLsystem->LocalTVavailable(localTVavailable);
     FMLsystem->ForceType2connections(forceType2connections);
     FMLsystem->OnCrashDump += [this](TObject*) { OnCrashDump(this); };            // 0x4211e48
@@ -237,10 +237,23 @@ void TMLserverAdmin::DebugAll(const std::string& text)
         DebugOut(text);
 }
 
-// Like destructor 0x421029c free the post office (close the box).
+// Destructor 0x421029c, see the header.
 void TMLserverAdmin::Dispose()
 {
+    DebugAll("Destroy BEGIN");
+    FPCsources->Destroy();
+    FCentralSources->Destroy();
+    FBOaudio->Destroy();
+    FMLsystem->Destroy();
     FPostOffice->Destroy();
+    stateTimer.Enabled(false);
+    delayUnitialiseTimer.Enabled(false);
+    FStateStack->Destroy();
+    activeSenders.clear();
+    keyReleaseTimer.Enabled(false);
+    if (FPLmsgCtr)
+        FPLmsgCtr->Destroy();
+    DebugAll("Destroy END");
 }
 
 // ---- Start/Stop ----

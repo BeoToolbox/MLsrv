@@ -25,6 +25,9 @@ class TMLserverSettings;
 class MLSRV_CPP_API TPLmsgCtr final : public TObject
 {
 public:
+    /// <summary>Destructor 0x420e21c: free the timer (+0x3c).</summary>
+    void Destroy();
+
     /// <summary>
     /// VMT +0x50, 0x420e0e8 (Create(AOwner, TBOaudio, TPCsources, TMLcentralSources)): timer 340 ms, events from
     /// TMLcentralSources (+0xa8 → B and A, +0x78 → B), TPCsources and TBOaudio (+0x58 → A), registry "StaticPLAdr".

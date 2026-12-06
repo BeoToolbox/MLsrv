@@ -7,9 +7,12 @@ namespace MLsrv;
 // Original: unit HWpstOfc (0x41cab48–0x41d0fb0). All methods run in the box thread of the host (TMLserverControl in MLsrvControl).
 // Internally the original works with ordinals (tables 0x421a784 service, 0x421a7a8 object); the rebuild uses
 // the codes directly (UsbService/UsbObject), the result on the wire is the same.
-// Not rebuilt: TBLactiveFlash (flashing the box firmware, 0x41d0068 ff.) and TRS232MLproxy (gray box on the
-// COM port via the VXD driver fnVXDBOconfig): on Windows NT the original always takes USB (0x41cb4f9), a
-// VXD does not exist there.
+// Not rebuilt: TRS232MLproxy (0x41c8f50–0x41c9434, gray box on the COM port): it does not use the COM port itself
+// but the Windows 9x VXD driver \\.\VML_L2D.VXD (unit 0x41c84d0, DeviceIoControl, fnVXDBOconfig). On Windows NT
+// the original always takes USB (see the constructor of THWpostOffice) and never creates it; a VXD does not exist
+// there. Never reached on NT therefore: L2 error 0x41c9028 ("L2 Communication failure: "), Create 0x41c90cc,
+// Destroy 0x41c9174, window procedure 0x41c91a8, VMT +0x10 0x41c92ec, transmit 0x41c9314, 0x41c9404, and the RS232
+// handlers of THWpostOffice 0x41cb9dc / 0x41cbaac.
 
 /// <summary>
 /// Original: unit HWpstOfc, class THWpostOffice (method table 0x41caf54, base TMLServerBaseObject) – post office
@@ -33,7 +36,11 @@ public sealed class THWpostOffice : TMLServerBaseObject
         if (DebugAll)
             DWriteLn("CreateInit BEGIN");
         SendDebugOnConnect = true;
-        _ = useUsb; // GetVersionEx: NT → USB
+        // 0x41cb4a5/0x41cb52e: +0x20 = useUsb, but GetVersionEx with dwPlatformId = VER_PLATFORM_WIN32_NT (2, 0x41cb533)
+        // sets it to 1. Only with +0x20 = 0 (Windows 9x) the original takes the RS232 branch 0x41cb60d (TRS232MLproxy.Create
+        // 0x41c90cc with the handlers 0x41cb95c, 0x41cb9dc "RS232 ML Error 0x" and 0x41cbaac receive); on NT it jumps over
+        // it (0x41cb608). The rebuild runs only on NT-type systems (or Linux/macOS, without the VXD as well): always USB.
+        _ = useUsb;
         UseUSB = true;
         UseGrayBox = useGrayBox;
         LastLegalAdr = lastLegalAdr;
@@ -205,20 +212,40 @@ public sealed class THWpostOffice : TMLServerBaseObject
         }
     }
 
-    /// <summary>Destructor 0x41cb804 ("Destroy BEGIN/END"): close the box, swallow errors.</summary>
-    public void Destroy()
+    /// <summary>
+    /// Destructor 0x41cb804 ("Destroy BEGIN/END"): close the box and free the USB proxy, swallow errors
+    /// (the RS232 part of the original does not apply, see the unit comment).
+    /// </summary>
+    public override void Destroy()
     {
         if (DebugAll)
             DWriteLn("Destroy BEGIN");
         try
         {
             USBproxy.SetConnected(false);
+            USBproxy.Destroy();
         }
         catch
         {
         }
+        base.Destroy();
         if (DebugAll)
             DWriteLn("Destroy END");
+    }
+
+    /// <summary>
+    /// VMT +0x2c, 0x41cb9b4 (name not confirmed in the original; MlipcSystem 0x4208540): Randomize, then error
+    /// simulation for flashing: <paramref name="flashFileErrors"/> → TBLactiveFlash +0x1fc,
+    /// <paramref name="flashErrors"/> → TUSBMLproxy +0x80 (0 = off, otherwise Random(n) per step, 0 and 1 simulate an error).
+    /// </summary>
+    public void SimulateErrors(int flashFileErrors, int flashErrors)
+    {
+        // Randomize: Random.Shared is seeded already.
+        if (USBproxy is not null)
+        {
+            USBproxy.simulateFlashErrors = flashErrors;
+            USBproxy.Flash.simulateFileErrors = flashFileErrors;
+        }
     }
 
     // 0x41cbca4 "prUSBconnectedChange".
@@ -424,7 +451,7 @@ public sealed class THWpostOffice : TMLServerBaseObject
 /// </summary>
 public sealed class TUSBMLproxy : TMLServerBaseObject
 {
-    private readonly THWpostOffice postOffice;      // +0x34
+    internal readonly THWpostOffice postOffice;     // +0x34 (TBLactiveFlash reports through it)
     private readonly TTimer startDelayTimer;        // +0x20
     private readonly TTimer initTimeoutTimer;       // +0x24
     private readonly TTimer txBufFreeTimer;         // +0x28
@@ -435,9 +462,34 @@ public sealed class TUSBMLproxy : TMLServerBaseObject
     private readonly byte konst1;                   // +0x48
     private byte nodeAdr;                           // +0x49
     private bool mlStartSent, mlStopSent;           // +0x52, +0x53
-    private bool flashActive, flashStopSent;        // +0x55, +0x56 (flashing not rebuilt, stay off)
+    private readonly TTimer flashTimer;             // +0x2c
+    internal bool flashActive;                      // +0x55 (TBLactiveFlash reads it)
+    private bool flashStopSent;                     // +0x56
+    private bool flashExtended;                     // +0x5c: FlashExtended blocks instead of single bytes
+    private readonly int flashBlockSize;            // +0x60: bytes per FlashExtended telegram
+    private bool flashBytePending;                  // +0x64: byte of the next block already read
+    private ushort flashPendingAddress;             // +0x66
+    private byte flashPendingData;                  // +0x68
+    private uint flashStartTick, flashLastTick;     // +0x6c, +0x70
+    private int flashCount;                         // +0x74: bytes flashed
     private bool suspended, connectedBeforeSuspend; // +0x7c, +0x7d
     private bool ignoreTransmits;                   // +0x7f
+    internal int simulateFlashErrors;               // +0x80 (THWpostOffice.SimulateErrors)
+
+    /// <summary>Hook +0xb0 (TBLactiveFlash 0x41d0554): next byte; finished/error/address/data are var parameters.</summary>
+    internal delegate void FlashNextByteHandler(object sender, ref bool finished, ref bool error, ref ushort address, ref byte data);
+
+    /// <summary>Hook +0xc0 (TBLactiveFlash 0x41d09d8): all bytes flashed; <paramref name="cancel"/> preset to true, false = activate.</summary>
+    internal delegate void FlashEndHandler(object sender, int count, ref bool cancel);
+
+    internal FlashNextByteHandler? OnFlashNextByte;  // +0xb0
+    internal Action<object, byte>? OnFlashError;     // +0xb8 (TBLactiveFlash 0x41d0930)
+    internal FlashEndHandler? OnFlashEnd;            // +0xc0
+
+    /// <summary>Texts of the flash error codes (table [0x421a8bc] = 0x421a604).</summary>
+    internal static readonly string[] FlashErrorNames =
+        ["None", "Byte Flash Error", "Illegal Flash Error", "Byte Flash Timeout", "USB Device disconnected",
+         "Required event handler not defined", "Syntax Error in HEX file", "Checksum Error in Hex file"];
 
     /// <summary>VMT +0x1c, 0x41cd0a0 ("CreateInit BEGIN/END").</summary>
     internal TUSBMLproxy(THWpostOffice postOffice, bool debug, bool debugAll, ushort delayInitialise, byte konst1,
@@ -454,15 +506,21 @@ public sealed class TUSBMLproxy : TMLServerBaseObject
         SystemConfiguration = systemConfiguration;
         TGinterByteTimeout = 600;
         FlashResultTimeout = 500;
+        flashBlockSize = 0x14;
         WDM = new TMLServerWDM();
         WDM.SetDebug(debug);
         WDM.SetDebugAll(debugAll);
         WDM.OnDebug += ForwardDebug;
         WDM.OnDeviceChange += prDeviceChange;
         WDM.OnReceive += prReceiveFromWDM;
+        Flash = new TBLactiveFlash(this);
+        Flash.SetDebug(Debug);
+        Flash.SetDebug(DebugAll); // as in the original (0x41cd198): SetDebug a second time, not SetDebugAll
+        Flash.OnDebug += ForwardDebug;
         startDelayTimer = new TTimer { Interval = delayInitialise, Enabled = false, OnTimer = tmrStartDelay };
         initTimeoutTimer = new TTimer { Interval = 12000, Enabled = false, OnTimer = tmrInitTimeout };
         txBufFreeTimer = new TTimer { Interval = 6000, Enabled = false, OnTimer = tmrTxBufFree };
+        flashTimer = new TTimer { Enabled = false, Interval = 1000, OnTimer = tmrFlash };
         unsuspendTimer = new TTimer { Interval = 2000, Enabled = false, OnTimer = tmrInfUnsuspend };
         MLstate = 0;
         NodeAddress = 0xFF;
@@ -472,6 +530,9 @@ public sealed class TUSBMLproxy : TMLServerBaseObject
 
     /// <summary>Field +0x18: driver access.</summary>
     public TMLServerWDM WDM { get; }
+
+    /// <summary>Field +0x1c: flashing the box firmware from an Intel HEX file.</summary>
+    public TBLactiveFlash Flash { get; }
 
     /// <summary>Field +0x4a: firmware of the box (Versions byte 3/4; registry "FirmSWver").</summary>
     public ushort FirmSWver { get; private set; }
@@ -500,7 +561,7 @@ public sealed class TUSBMLproxy : TMLServerBaseObject
     /// <summary>Field +0x58: maximum gap between two bytes of a telegram in ms (registry "TimeoutTGinterByteUSB").</summary>
     public ushort TGinterByteTimeout { get; set; }
 
-    /// <summary>Field +0x5a: wait time for the flash answer in ms (registry "TimeoutFlashResult"; flashing not rebuilt).</summary>
+    /// <summary>Field +0x5a: wait time for the flash answer in ms (registry "TimeoutFlashResult").</summary>
     public ushort FlashResultTimeout { get; set; }
 
     /// <summary>Field +0x7e: SystemConfiguration (WR/Option).</summary>
@@ -533,17 +594,15 @@ public sealed class TUSBMLproxy : TMLServerBaseObject
     /// <summary>Event +0xa8: received payload (without frame) with object.</summary>
     public event Action<object, UsbObject, byte[]>? OnReceive;
 
-    /// <summary>
-    /// Sent ("TX") and received ("RX") telegrams in the USB frame. Rebuild-specific; corresponds to the debug lines
-    /// "TX: "/"RX: " of the original.
-    /// </summary>
-    public event Action<string, byte[]>? Telegram;
+    /// <summary>Event +0xc8: the box acknowledged STP/Flash (or the acknowledgement was simulated after a timeout). Name not confirmed in the original.</summary>
+    public event Action<object>? OnFlashStopAck;
 
     /// <summary>VMT +0x00, 0x41cd4c0.</summary>
     public override void SetDebug(bool value)
     {
         base.SetDebug(value);
         WDM?.SetDebug(value);
+        Flash?.SetDebug(value);
     }
 
     /// <summary>VMT +0x04, 0x41cd4ec.</summary>
@@ -551,6 +610,31 @@ public sealed class TUSBMLproxy : TMLServerBaseObject
     {
         base.SetDebugAll(value);
         WDM?.SetDebugAll(value);
+        Flash?.SetDebugAll(value);
+    }
+
+    /// <summary>
+    /// Destructor 0x41cd3b4 ("Destroy BEGIN/END"): free the flash object and the timers, detach and free the
+    /// driver access, release the queues (DeallocateHWnd: MLsrv has no window).
+    /// </summary>
+    public override void Destroy()
+    {
+        if (DebugAll)
+            DWriteLn("Destroy BEGIN");
+        Flash.Destroy();
+        flashTimer.Enabled = false;
+        txBufFreeTimer.Enabled = false;
+        initTimeoutTimer.Enabled = false;
+        startDelayTimer.Enabled = false;
+        unsuspendTimer.Enabled = false;
+        WDM.OnReceive -= prReceiveFromWDM;
+        WDM.OnDeviceChange -= prDeviceChange;
+        WDM.Destroy();
+        txQueue.Clear();
+        rxBuffer.Clear();
+        if (DebugAll)
+            DWriteLn("Destroy END");
+        base.Destroy();
     }
 
     // Frame 60, length, service|object, data, 61: part of TransmitRaw (0x41cf888), not a procedure of its own.
@@ -616,6 +700,7 @@ public sealed class TUSBMLproxy : TMLServerBaseObject
             initTimeoutTimer.Enabled = false;
             txQueue.Clear();
             txBufFreeTimer.Enabled = false;
+            flashTimer.Enabled = false;
             flashActive = false;
             flashStopSent = false;
         }
@@ -724,6 +809,8 @@ public sealed class TUSBMLproxy : TMLServerBaseObject
                 DWriteLn("prDeviceChange: Premature flashing end");
             flashActive = false;
             flashStopSent = false;
+            flashTimer.Enabled = false;
+            FlashError(4);
         }
         if (suspended)
         {
@@ -826,7 +913,6 @@ public sealed class TUSBMLproxy : TMLServerBaseObject
     private void ReceiveTelegram(byte[] t)
     {
         var n = t.Length;
-        Telegram?.Invoke("RX", t);
         DWriteLn("RX: " + FormatTelegram(t));
         if (n < 5)
         {
@@ -883,7 +969,7 @@ public sealed class TUSBMLproxy : TMLServerBaseObject
                 ReceiveVersions(t);
                 break;
             case UsbObject.Flash:
-                ReceiveFlash();
+                ReceiveFlash(t);
                 break;
             default:
                 // The original outputs the ordinal, not the code (table 0x421a7a8).
@@ -1019,19 +1105,267 @@ public sealed class TUSBMLproxy : TMLServerBaseObject
         _ => null,
     };
 
-    // 0x41ce2bc, branch without flashing in progress (TBLactiveFlash is not rebuilt, +0x55 stays off).
-    private void ReceiveFlash()
+    // 0x41ce2bc (name not confirmed in the original): answer of the box to STR/WR Flash (byte 3: 0 OK, 1 byte
+    // flash error), during flashing send the next byte (Flash) or block (FlashExtended).
+    private void ReceiveFlash(byte[] t)
     {
+        var result = t[3];
         if (flashActive)
-            return;
+        {
+            flashTimer.Enabled = false;
+            if (simulateFlashErrors > 0)
+            {
+                switch (Random.Shared.Next(simulateFlashErrors))
+                {
+                    case 0:
+                        DWriteLn("** SIMULATING FLASH ERROR (#0)");
+                        result = 1;
+                        break;
+                    case 1:
+                        DWriteLn("** SIMULATING FLASH ERROR (#1)");
+                        result = 2;
+                        break;
+                }
+            }
+            switch (result)
+            {
+                case 0:
+                    if (OnFlashNextByte is not { } next)
+                    {
+                        postOffice.Warning(this, 0x25, "OnFlashNextByte is not defined");
+                        flashActive = false;
+                        FlashError(5);
+                    }
+                    else if (flashExtended)
+                    {
+                        var buffer = new byte[flashBlockSize + 2];
+                        var finished = false;
+                        var error = false;
+                        ushort address = 0;
+                        byte data = 0;
+                        if (flashBytePending)
+                        {
+                            address = flashPendingAddress;
+                            data = flashPendingData;
+                            finished = false;
+                        }
+                        else
+                        {
+                            finished = true;
+                            next(this, ref finished, ref error, ref address, ref data);
+                        }
+                        if (!finished)
+                        {
+                            flashBytePending = false;
+                            var last = address;
+                            var n = 1;
+                            buffer[0] = (byte)(address >> 8);
+                            buffer[1] = (byte)address;
+                            buffer[2] = data;
+                            while (!finished && flashBlockSize > n)
+                            {
+                                finished = true;
+                                error = false;
+                                next(this, ref finished, ref error, ref address, ref data);
+                                if (!finished && address == last + 1)
+                                {
+                                    buffer[n + 2] = data;
+                                    n++;
+                                    last = address;
+                                }
+                                else if (!finished)
+                                {
+                                    finished = true;
+                                    flashBytePending = true;
+                                    flashPendingAddress = address;
+                                    flashPendingData = data;
+                                }
+                            }
+                            if (finished && error)
+                                FlashStop(false);
+                            else
+                            {
+                                Transmit(UsbService.Wr, UsbObject.FlashExtended, buffer[..(n + 2)]);
+                                flashCount += n;
+                                flashTimer.Interval = FlashResultTimeout;
+                                flashTimer.Enabled = true;
+                            }
+                        }
+                        else
+                            FlashEnd(error);
+                    }
+                    else
+                    {
+                        var finished = true;
+                        var error = false;
+                        ushort address = 0;
+                        byte data = 0;
+                        next(this, ref finished, ref error, ref address, ref data);
+                        if (finished)
+                            FlashEnd(error);
+                        else
+                        {
+                            Transmit(UsbService.Wr, UsbObject.Flash, (byte)(address >> 8), (byte)address, data);
+                            flashCount++;
+                            flashTimer.Interval = FlashResultTimeout;
+                            flashTimer.Enabled = true;
+                        }
+                    }
+                    break;
+                case 1:
+                    flashActive = false;
+                    if (OnFlashError is not null)
+                        FlashError(1);
+                    else
+                        postOffice.Warning(this, 0x25, "OnFlashError is not defined");
+                    break;
+                default:
+                    postOffice.Warning(this, 0x1d, "Bad Flash-Object value: " + result.ToString("X2"));
+                    flashActive = false;
+                    FlashError(2);
+                    break;
+            }
+        }
+        else if (flashStopSent)
+        {
+            if (DebugAll)
+                DWriteLn("Ignoring all transmits from now on");
+            ignoreTransmits = true;
+            FlashStopAck();
+        }
+        else if ((uint)Environment.TickCount - flashLastTick > 500)
+            postOffice.Warning(this, 0x1d, "Unexpected Flash Object received");
+
+        // End of the data (same code in both branches of the original): error → stop without STP/Flash; otherwise
+        // ask the receiver of +0xc0 (preset: cancel), cancel → without STP/Flash, activate → STP/Flash.
+        void FlashEnd(bool error)
+        {
+            if (error)
+                FlashStop(false);
+            else if (OnFlashEnd is not null)
+            {
+                var cancel = true;
+                DoOnFlashEnd(flashCount, ref cancel);
+                FlashStop(!cancel);
+            }
+            else
+                FlashStop(false);
+        }
+    }
+
+    /// <summary>
+    /// VMT +0x2c, 0x41cfafc ("FlashStart BEGIN/END"): STR/Flash to the box, then the box asks for the bytes
+    /// (<see cref="ReceiveFlash"/>); 11 s for the first answer. Called by <see cref="TBLactiveFlash.FlashHex"/>.
+    /// </summary>
+    internal void FlashStart(bool extended)
+    {
+        if (DebugAll)
+            DWriteLn("FlashStart BEGIN");
+        if (OnFlashNextByte is null || OnFlashError is null)
+            throw new InvalidOperationException("FlashStart: OnFlashNextByte and OnFlashError have not been assigned");
+        if (!flashActive)
+        {
+            flashActive = true;
+            flashStopSent = false;
+            flashBytePending = false;
+            flashExtended = extended;
+            flashCount = 0;
+            try
+            {
+                if (Debug)
+                    DWriteLn("FLASH: START");
+                Transmit(UsbService.Str, UsbObject.Flash);
+                flashTimer.Interval = 11000;
+                flashTimer.Enabled = true;
+                flashStartTick = (uint)Environment.TickCount;
+                flashLastTick = flashStartTick;
+            }
+            catch
+            {
+                flashActive = false;
+                flashTimer.Enabled = false;
+                throw;
+            }
+        }
+        else
+            postOffice.Warning(this, 0x25, "FlashStart: Flashing is already active");
+        if (DebugAll)
+            DWriteLn("FlashStart END");
+    }
+
+    /// <summary>
+    /// VMT +0x30, 0x41cfd0c ("FlashStop BEGIN/END"): end flashing; with <paramref name="sendStop"/> STP/Flash to the
+    /// box (activates the new program) and wait 100 ms for the acknowledgement.
+    /// </summary>
+    internal void FlashStop(bool sendStop)
+    {
+        if (DebugAll)
+            DWriteLn("FlashStop BEGIN");
+        flashTimer.Enabled = false;
+        if (flashActive)
+        {
+            if (Debug)
+                DWriteLn("FLASH: STOP");
+            try
+            {
+                if (sendStop)
+                {
+                    Transmit(UsbService.Stp, UsbObject.Flash);
+                    flashTimer.Interval = 100;
+                    flashTimer.Enabled = true;
+                    flashStopSent = true;
+                }
+            }
+            finally
+            {
+                flashActive = false;
+                flashLastTick = (uint)Environment.TickCount;
+            }
+        }
+        else
+            postOffice.Warning(this, 0x25, "FlashStop: Flashing is not active");
+        if (DebugAll)
+            DWriteLn("FlashStop END");
+    }
+
+    // VMT +0x10, 0x41cfe6c: "ERROR: " + text, then hook +0xb8.
+    private void FlashError(byte code)
+    {
+        DWriteLn("ERROR: " + FlashErrorNames[code]);
+        OnFlashError?.Invoke(this, code);
+    }
+
+    // VMT +0x14, 0x41cfef8.
+    private void DoOnFlashEnd(int count, ref bool cancel)
+    {
+        if (DebugAll)
+            DWriteLn("DoOnFlashEnd");
+        OnFlashEnd?.Invoke(this, count, ref cancel);
+    }
+
+    // VMT +0x18, 0x41cff4c.
+    private void FlashStopAck()
+    {
+        flashTimer.Enabled = false;
+        flashStopSent = false;
+        OnFlashStopAck?.Invoke(this);
+    }
+
+    // 0x41cff88: no answer of the box in time.
+    private void tmrFlash()
+    {
+        flashTimer.Enabled = false;
+        flashActive = false;
         if (flashStopSent)
         {
-            DWriteLn("Ignoring all transmits from now on");
-            ignoreTransmits = true;
-            flashStopSent = false;
+            postOffice.Warning(this, 0x25, "FlashStop ACK not received. Simulating it instead.");
+            FlashStopAck();
         }
-        else if ((uint)Environment.TickCount - 0 > 500) // +0x70 (last flash tick) stays 0 without flashing
-            postOffice.Warning(this, 0x1d, "Unexpected Flash Object received");
+        else
+        {
+            postOffice.Warning(this, 0x25, "Flash byte Write response TIMEOUT");
+            FlashError(3);
+        }
     }
 
     // 0x41cfa48 (name not confirmed in the original): send the next WR/ML when the box is free.
@@ -1063,7 +1397,6 @@ public sealed class TUSBMLproxy : TMLServerBaseObject
         DWriteLn("TX: " + FormatTelegram(frame));
         try
         {
-            Telegram?.Invoke("TX", frame);
             if (WDM.Write(frame) == 0)
                 DWriteLn("X-TRA USB-TX: OK");
             else
@@ -1106,10 +1439,311 @@ public sealed class TUSBMLproxy : TMLServerBaseObject
 }
 
 /// <summary>
+/// Original: unit HWpstOfc, class TBLactiveFlash (method table 0x41cb098, base TMLServerBaseObject) – flashes the
+/// firmware of the box from an Intel HEX file: reads the file line by line and hands the bytes to the USB proxy
+/// (hooks +0xb0/+0xb8/+0xc0 of <see cref="TUSBMLproxy"/>). Created by the USB proxy (field +0x1c).
+/// Event and method names not confirmed in the original, except where a debug text names them.
+/// </summary>
+public sealed class TBLactiveFlash : TMLServerBaseObject
+{
+    private readonly TUSBMLproxy usbProxy;  // +0x218
+    private string fileName = "";           // +0x18
+    private ushort baseAddress;             // +0x1c: added to the record address
+    private StreamReader? file;             // +0x20 TextFile (null = fmClosed)
+    private string line = "";               // +0x1ec
+    private int lineNo;                     // +0x1f0
+    private int recordAddress;              // +0x1f4
+    private int recordCount;                // +0x1f8
+    internal int simulateFileErrors;        // +0x1fc (THWpostOffice.SimulateErrors)
+
+    /// <summary>VMT +0x1c, 0x41d0068 ("CreateInit BEGIN/END").</summary>
+    internal TBLactiveFlash(TUSBMLproxy usbProxy)
+    {
+        Name = "BLactiveFlash_";
+        if (DebugAll)
+            DWriteLn("CreateInit BEGIN");
+        this.usbProxy = usbProxy ?? throw new InvalidOperationException("CreateInit: USBMLproxy is nil");
+        usbProxy.OnFlashEnd = prFlashEnd;
+        if (DebugAll)
+            DWriteLn("CreateInit END");
+    }
+
+    /// <summary>Event +0x200: progress text (sender, text).</summary>
+    public event Action<object, string>? OnMessage;
+
+    /// <summary>Event +0x208: flash error (sender, code; texts <c>TUSBMLproxy</c> table 0x421a604).</summary>
+    public event Action<object, byte>? OnError;
+
+    /// <summary>
+    /// Hook +0x210: all data flashed (sender, number of bytes). The original passes a var parameter preset to 1;
+    /// the result is its new value: true = cancel, false = activate the new program in the box (STP/Flash).
+    /// Without a receiver the flash counts as cancelled.
+    /// </summary>
+    public Func<object, int, bool>? OnFlashEnd { get; set; }
+
+    /// <summary>Destructor 0x41d0180 ("Destroy").</summary>
+    public override void Destroy()
+    {
+        if (DebugAll)
+            DWriteLn("Destroy");
+        base.Destroy();
+    }
+
+    /// <summary>
+    /// VMT +0x20, 0x41d0d3c ("FlashHex"): flash the Intel HEX file <paramref name="fileName"/>; the addresses of the
+    /// file are moved by <paramref name="baseAddress"/>. <paramref name="extended"/>: FlashExtended blocks of 20 bytes
+    /// instead of single bytes.
+    /// </summary>
+    public void FlashHex(string fileName, ushort baseAddress, bool extended)
+    {
+        if (!usbProxy.flashActive)
+        {
+            if (File.Exists(fileName))
+            {
+                if (DebugAll)
+                    DWriteLn("FlashHex(): Version=" + GetFileVersion(fileName) + ", File=" + fileName);
+                this.fileName = fileName;
+                this.baseAddress = baseAddress;
+                line = "";
+                lineNo = 0;
+                file?.Dispose();
+                file = new StreamReader(fileName, System.Text.Encoding.Latin1);
+                usbProxy.OnFlashNextByte = GetNextByte;
+                usbProxy.OnFlashError = prFlashError;
+                usbProxy.FlashStart(extended);
+            }
+            else
+                usbProxy.postOffice.Warning(this, 0x25, "FlashHex: Hex file does not exist");
+        }
+        else
+        {
+            DWriteLn("FlashHex: Flashing is already Active");
+            usbProxy.postOffice.Warning(this, 0x25, "");
+        }
+    }
+
+    /// <summary>VMT +0x24, 0x41d0f0c: cancel a running flash (without STP/Flash).</summary>
+    public void FlashCancel()
+    {
+        if (usbProxy.flashActive)
+        {
+            usbProxy.FlashStop(false);
+            DebugOut("Flash has been cancelled");
+        }
+    }
+
+    // VMT +0x10, 0x41d01c8.
+    private void DebugOut(string text)
+    {
+        if (DebugAll)
+            DWriteLn(text);
+        OnMessage?.Invoke(this, text);
+    }
+
+    // VMT +0x14, 0x41d01fc.
+    private void Error(byte code)
+    {
+        DWriteLn("ERROR: " + TUSBMLproxy.FlashErrorNames[code]);
+        OnError?.Invoke(this, code);
+    }
+
+    // VMT +0x18, 0x41d0288.
+    private void DoFlashEnd(int count, ref bool cancel)
+    {
+        if (OnFlashEnd is { } handler)
+            cancel = handler(this, count);
+    }
+
+    // 0x41d02a8: check the Intel HEX record in line (":" count address type data checksum); afterwards line holds
+    // only the data hex. Fields +0x1f8 count, +0x1f4 address.
+    private void ParseLine(out bool formatError, out bool checksumError)
+    {
+        formatError = true;
+        checksumError = false;
+        byte sum = 0;
+        if (line.Length == 0 || line[0] != ':')
+            return;
+        line = Delete(line, 1, 1);
+        recordCount = StrToIntDef("$" + Copy(line, 1, 2), -1);
+        if (recordCount < 0)
+            return;
+        sum += (byte)recordCount;
+        line = Delete(line, 1, 2);
+        recordAddress = StrToIntDef("$" + Copy(line, 1, 4), -1);
+        if (recordAddress < 0)
+            return;
+        sum += (byte)((ushort)recordAddress >> 8);
+        sum += (byte)recordAddress;
+        line = Delete(line, 1, 4);
+        var type = StrToIntDef(Copy(line, 1, 2), -1); // without "$" as in the original
+        if ((uint)type >= 2)
+            return;
+        sum += (byte)type;
+        line = Delete(line, 1, 2);
+        if (line.Length != (recordCount + 1) * 2)
+            return;
+        var checksum = StrToIntDef("$" + Copy(line, recordCount * 2 + 1, 2), -1);
+        if (checksum < 0)
+            return;
+        sum += (byte)checksum;
+        line = Delete(line, line.Length, 1);
+        line = Delete(line, line.Length, 1);
+        var value = 0;
+        for (var i = 1; i <= recordCount && value >= 0; i++)
+        {
+            value = StrToIntDef("$" + Copy(line, (i - 1) * 2 + 1, 2), -1);
+            sum += (byte)value;
+        }
+        if (value < 0)
+            return;
+        formatError = false;
+        if (sum != 0)
+            checksumError = true;
+    }
+
+    // 0x41d0554 (hook +0xb0 of the USB proxy): next byte of the file; at the end finished, on a bad line error.
+    private void GetNextByte(object sender, ref bool finished, ref bool error, ref ushort address, ref byte data)
+    {
+        if (line != "")
+        {
+            data = (byte)Convert.ToInt32(Copy(line, 1, 2), 16);
+            line = Delete(line, 1, 2);
+            address = (ushort)(recordAddress + baseAddress);
+            recordAddress++;
+            finished = false;
+            return;
+        }
+        while (file is not null && !file.EndOfStream && line == "")
+        {
+            line = file.ReadLine() ?? "";
+            lineNo++;
+            line = line.Trim();
+            if (line != "" && line[0] != ':')
+                line = "";
+        }
+        if (line != "")
+        {
+            var original = line;
+            ParseLine(out var formatError, out var checksumError);
+            if (simulateFileErrors > 0)
+            {
+                switch (Random.Shared.Next(simulateFileErrors))
+                {
+                    case 0:
+                        DWriteLn("** SIMULATING FLASH FILE ERROR (#0)");
+                        formatError = true;
+                        break;
+                    case 1:
+                        DWriteLn("** SIMULATING FLASH FILE ERROR (#1)");
+                        checksumError = true;
+                        break;
+                }
+            }
+            if (!formatError && !checksumError)
+            {
+                DebugOut("Line #" + lineNo + ": Flashing \"" + line + "\"");
+                GetNextByte(sender, ref finished, ref error, ref address, ref data);
+                return;
+            }
+            var text = formatError
+                ? "Syntax Error in HEX file: \"" + original + "\""
+                : "Checksum Error in HEX file: \"" + original + "\"";
+            DebugOut(text);
+            usbProxy.postOffice.Warning(this, 0x25, text);
+            CloseFile();
+            finished = true;
+            address = 0;
+            data = 0;
+            error = true;
+            Error(formatError ? (byte)6 : (byte)7);
+        }
+        else
+        {
+            finished = true;
+            address = 0;
+            data = 0;
+            error = false;
+            CloseFile();
+        }
+    }
+
+    // 0x41d0930 (hook +0xb8 of the USB proxy).
+    private void prFlashError(object sender, byte code)
+    {
+        DWriteLn("prFlashError(" + code + ")");
+        CloseFile();
+        Error(code);
+    }
+
+    // 0x41d09d8 (hook +0xc0 of the USB proxy): ask the receiver of +0x210 whether to activate the new program.
+    private void prFlashEnd(object sender, int count, ref bool cancel)
+    {
+        if (DebugAll)
+            DWriteLn("prFlashEnd BEGIN");
+        DebugOut("All data flashed");
+        if (OnFlashEnd is not null)
+        {
+            cancel = true;
+            DoFlashEnd(count, ref cancel);
+            DebugOut(cancel ? "Flash has been cancelled" : "Activating new program in USB device");
+        }
+        else
+            DebugOut("Flash has been cancelled");
+        if (DebugAll)
+            DWriteLn("prFlashEnd END");
+    }
+
+    // 0x41d0b0c: version from the first line "Vmmnn..." of the file: "mm.nn" (Str with width 2), otherwise "00.00 (undefined)".
+    private static string GetFileVersion(string fileName)
+    {
+        var result = "";
+        if (File.Exists(fileName))
+        {
+            using var reader = new StreamReader(fileName, System.Text.Encoding.Latin1);
+            while (!reader.EndOfStream && result == "")
+            {
+                var s = (reader.ReadLine() ?? "").Trim();
+                if (s.Length >= 5 && char.ToUpperInvariant(s[0]) == 'V')
+                    result = StrToIntDef(Copy(s, 2, 2), 0).ToString().PadLeft(2) + "." + StrToIntDef(Copy(s, 4, 2), 0).ToString().PadLeft(2);
+            }
+        }
+        if (result == "")
+            result = "00.00 (undefined)";
+        return result;
+    }
+
+    private void CloseFile()
+    {
+        file?.Dispose();
+        file = null;
+    }
+
+    // RTL: Copy and Delete with 1-based index, StrToIntDef with "$" for hex.
+    private static string Copy(string s, int index, int count)
+    {
+        if (index < 1)
+            index = 1;
+        if (index > s.Length)
+            return "";
+        return s.Substring(index - 1, Math.Min(count, s.Length - index + 1));
+    }
+
+    private static string Delete(string s, int index, int count) =>
+        index < 1 || index > s.Length ? s : s.Remove(index - 1, Math.Min(count, s.Length - index + 1));
+
+    private static int StrToIntDef(string s, int def) =>
+        s.StartsWith('$')
+            ? int.TryParse(s.AsSpan(1), System.Globalization.NumberStyles.AllowHexSpecifier, null, out var hex) ? hex : def
+            : int.TryParse(s, System.Globalization.NumberStyles.AllowLeadingSign, null, out var dec) ? dec : def;
+}
+
+/// <summary>
 /// Original: class TMLServerWDM (method table 0x41c5f10, base TMLServerBaseObject; unit not determined) – access
 /// to the box driver with read thread. Deviation (for technical reasons): the original talks to the driver
 /// beopcusb.sys, the rebuild to WinUSB or libusb (LibUsbDotNet); the read thread is replaced by <see cref="Poll"/> in
 /// the box thread of the host (see TUSBMLproxy.Poll). Only the interface used by TUSBMLproxy is rebuilt.
+/// Agreed replacement (docs/Architektur.md): every procedure of the original class and of its read thread
+/// TMLServerWDMReadThread is assigned to the member that replaces it (see the member comments).
 /// </summary>
 public sealed class TMLServerWDM : TMLServerBaseObject
 {
@@ -1125,6 +1759,30 @@ public sealed class TMLServerWDM : TMLServerBaseObject
     private UsbEndpointReader? reader;
     private UsbEndpointWriter? writer;
 
+    /// <summary>
+    /// VMT +0x0c, 0x41c6614 (Create): Name "MLServerWDM___". Replaced: the read thread (TMLServerWDMReadThread.Create
+    /// 0x41c632c, GlobalAlloc read buffer) and the critical section of Transmit are not needed (see <see cref="Poll"/>).
+    /// </summary>
+    public TMLServerWDM()
+    {
+        Name = "MLServerWDM___";
+    }
+
+    /// <summary>
+    /// Destructor 0x41c66c0 ("Destroy BEGIN/END"): SetConnected(false), then free the read thread (+0x18) and the
+    /// critical section (+0x4c), inherited 0x41c5bd4. Replaced: the rebuild has neither; "INTERNAL ERROR: Destroy while
+    /// InTransmit" cannot occur because <see cref="Write"/> is synchronous.
+    /// </summary>
+    public override void Destroy()
+    {
+        if (DebugAll)
+            DWriteLn("Destroy BEGIN");
+        SetConnected(false);
+        if (DebugAll)
+            DWriteLn("Destroy END");
+        base.Destroy();
+    }
+
     /// <summary>Field +0x2c.</summary>
     public bool Connected => device is not null;
 
@@ -1134,7 +1792,12 @@ public sealed class TMLServerWDM : TMLServerBaseObject
     /// <summary>Event +0x60: device opened/closed or removed.</summary>
     public event Action<object>? OnDeviceChange;
 
-    /// <summary>VMT +0x18: open or close the device. Assumption: without a device there is an exception ("USB Device not found").</summary>
+    /// <summary>
+    /// VMT +0x18, 0x41c6b60 ("Connect BEGIN", CreateFile on "\PIPE00"/"\PIPE01"): open or close the device. Replaces also
+    /// 0x41c6404 (no new handle while the read thread runs), 0x41c64f4 (start the read thread, "Must define FileHandle
+    /// before Thread Resume") and 0x41c6274 (exception class EMLServerWDM; here InvalidOperationException).
+    /// Assumption: without a device there is an exception ("USB Device not found").
+    /// </summary>
     public void SetConnected(bool value)
     {
         if (value == Connected)
@@ -1152,7 +1815,11 @@ public sealed class TMLServerWDM : TMLServerBaseObject
         OnDeviceChange?.Invoke(this);
     }
 
-    /// <summary>VMT +0x28: 0 = written, otherwise error code.</summary>
+    /// <summary>
+    /// VMT +0x28, 0x41c7554 ("Transmit BEGIN", WriteFile with overlapped wait): 0 = written, otherwise error code. Replaces
+    /// also VMT +0x20, 0x41c6ae0 ("Not Connected to USB Device": here -1) and 0x41c71d4 ("Reconnect" after a failed
+    /// WriteFile; here the error code goes to the caller).
+    /// </summary>
     public int Write(byte[] data)
     {
         if (writer is null)
@@ -1161,7 +1828,13 @@ public sealed class TMLServerWDM : TMLServerBaseObject
         return error == ErrorCode.None && written == data.Length ? 0 : error == ErrorCode.None ? -1 : (int)error;
     }
 
-    /// <summary>Read one USB packet (at most 9 bytes) and report it; on a read error the device counts as removed. Rebuild-specific.</summary>
+    /// <summary>
+    /// Read one USB packet (at most 9 bytes) and report it; on a read error the device counts as removed. Agreed
+    /// addition; replaces the read thread: Execute 0x41c6550 (ReadFileEx, SleepEx), thread VMT 0x41c648c and 0x41c64e0,
+    /// the completion callback 0x41c5f5c, the access checks of the receive buffer 0x41c646c / 0x41c647c / 0x41c63b0,
+    /// fetching the received bytes 0x41c67b4, VMT +0x10, 0x41c73f0 ("Receive BEGIN"), the read error 0x41c68a4
+    /// ("ReadError: 0x…", "Forcing Disconnect") and VMT +0x24, 0x41c73d8 (forced disconnect).
+    /// </summary>
     internal void Poll(int timeoutMs)
     {
         if (reader is null)
@@ -1179,6 +1852,7 @@ public sealed class TMLServerWDM : TMLServerBaseObject
             OnReceive?.Invoke(this, buffer[..read]);
     }
 
+    /// <summary>Replaces VMT +0x14, 0x41c6b24 (CloseHandle of the pipes) and the destructor of the read thread 0x41c6374.</summary>
     private void Close()
     {
         reader = null;
@@ -1188,6 +1862,7 @@ public sealed class TMLServerWDM : TMLServerBaseObject
         UsbDevice.Exit();
     }
 
+    /// <summary>Replaces VMT +0x1c, 0x41c69a4 (device path via SetupDiGetClassDevs / SetupDiGetDeviceInterfaceDetail).</summary>
     private static UsbDevice? OpenWinUsb()
     {
         WinUsbDevice.GetDevicePathList(UsbDeviceInterface, out var paths);

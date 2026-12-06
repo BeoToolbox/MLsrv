@@ -23,6 +23,7 @@
 namespace mlsrv {
 
 class TMasterExist;
+class TMLserverSettings;
 class TAudioLinkLog;
 class TFunctionKey;
 class TStandby;
@@ -37,14 +38,22 @@ class TMasterExistQuery;
 class MLSRV_CPP_API TMLsystem final : public TObject
 {
 public:
+    /// <summary>
+    /// Destructor 0x41d1e74: free FunctionKey (+0x40), AudioLinkLog (+0x3c), MasterExist (+0x38) and AutoClock (+0x48); the
+    /// inherited TComponent.Destroy then frees the owned Standby (+0x44, created with Owner = self at 0x41d1d7f). C++ port:
+    /// the Delphi destructor body; the memory is released by the owner.
+    /// </summary>
+    void Destroy();
+
     /// <summary>+0x30, 0x41d1c9c (Owner dropped; the Admin owns the object).</summary>
     /// <param name="standbyDebug">Debug output of TStandby.</param>
     /// <param name="systemConfiguration">Registry "SystemConfiguration", 1–8.</param>
     /// <param name="disablePCNavigator">Registry "DisablePCNavigator" (field +0x27).</param>
     /// <param name="fKeyBox">Bus key via the USB object Key of the box (otherwise ML lock manager); without USB always off.</param>
-    /// <param name="internetSwitch">Registry "InternetSwitch", passed in by the admin (MLsrv reads no values itself).</param>
+    /// <param name="registry">Rebuild-specific: the Registry values; TMasterExist (0x41d20dc) and TMLgenericDevice
+    /// (0x41d6e28) read "InternetSwitch" from it (0x41c7db4) as the original reads the Registry.</param>
     TMLsystem(bool standbyDebug, THWpostOffice* postOffice, TMLserverStateStack* stateStack, int systemConfiguration,
-        bool disablePCNavigator, bool fKeyBox, uint8_t internetSwitch);
+        bool disablePCNavigator, bool fKeyBox, TMLserverSettings& registry);
     ~TMLsystem() override;
 
     /// <summary>Field +0x24: Registry "SystemConfiguration" (1 PC is AM and VM, 2 PC is VM, 3/7 ordinary node, 4/5/6/8 PC is AM).</summary>
@@ -60,9 +69,6 @@ public:
 
     /// <summary>Field +0x27.</summary>
     bool DisablePCNavigator() const { return FDisablePCNavigator; }
-
-    /// <summary>Registry "InternetSwitch" (in the original read by TMasterExist/TMLgenericDevice; rebuild: from the admin).</summary>
-    uint8_t InternetSwitch() const { return FInternetSwitch; }
 
     /// <summary>Event +0x28 (sender), fired by CrashDump; Admin: 0x4211e48.</summary>
     TEvent<TObject*> OnCrashDump;
@@ -163,7 +169,10 @@ private:
     bool FLocalTVavailable = false;
     bool FForceType2connections = false;
     bool FDisablePCNavigator = false;
-    uint8_t FInternetSwitch = 0;
+    // Rebuild-specific: Registry values for TMasterExist and TMLgenericDevice (C# internal).
+    friend class TMasterExist;
+    friend class TMLgenericDevice;
+    TMLserverSettings& registry;
     THWpostOffice* FPostOffice;
     TMLserverStateStack* FStateStack;
     std::unique_ptr<TMasterExist> FMasterExist;
@@ -185,6 +194,9 @@ class MLSRV_CPP_API TUserMasterExistQuery final : public TMLServerBaseComponent
     explicit TUserMasterExistQuery(TMLsystem* system);
 
 public:
+    /// <summary>Destructor 0x41d5204: free queryAM (+0x34) and queryVM (+0x38), dispose the records of list +0x3c and free it.</summary>
+    void Destroy();
+
     ~TUserMasterExistQuery() override;
 
     /// <summary>Result (event +0x40: sender, address, exists, requester); TSystem: 0x4208e94.</summary>
@@ -225,6 +237,9 @@ class MLSRV_CPP_API TMasterExistQuery final : public TObject
     TMasterExistQuery(TMLsystem* system, uint8_t destination);
 
 public:
+    /// <summary>Destructor 0x41d2608: free the timer (+0x28) and the requester list (+0x2c).</summary>
+    void Destroy();
+
 
     /// <summary>Queried master (field +0x30).</summary>
     uint8_t Destination() const { return FDestination; }
@@ -264,6 +279,9 @@ class MLSRV_CPP_API TMasterExistServe final : public TObject
     explicit TMasterExistServe(TMLsystem* system) : system(system) {}
 
 public:
+    /// <summary>Destructor 0x41d296c: only the inherited TComponent.Destroy.</summary>
+    void Destroy();
+
     /// <summary>+0x34, 0x41d2b34.</summary>
     void TGprocess(const std::vector<uint8_t>& tg);
 
@@ -286,6 +304,9 @@ class MLSRV_CPP_API TMasterExistSL final : public TObject
     explicit TMasterExistSL(TMLsystem* system) : system(system) {}
 
 public:
+    /// <summary>Destructor 0x41d2994: only the inherited TComponent.Destroy.</summary>
+    void Destroy();
+
 
     /// <summary>+0x34, 0x41d2bd4.</summary>
     void TGprocess(const std::vector<uint8_t>& tg);
@@ -315,6 +336,12 @@ class MLSRV_CPP_API TMasterExist final : public TObject
     explicit TMasterExist(TMLsystem* system);
 
 public:
+    /// <summary>
+    /// Destructor 0x41d2364: free UserMasterExistQuery (+0x40), QueryAM (+0x38), QueryVM (+0x3c), Serve (+0x44) and the
+    /// timer (+0x28); the inherited TComponent.Destroy then frees the owned SL (+0x48, Owner = self at 0x41d21bd).
+    /// </summary>
+    void Destroy();
+
     ~TMasterExist() override;
 
     /// <summary>Query to the audio master 0xC1 (field +0x38).</summary>
@@ -372,6 +399,9 @@ class MLSRV_CPP_API TFunctionKey final : public TObject
     TFunctionKey(TMLsystem* system, bool box);
 
 public:
+    /// <summary>Destructor 0x41d2e04: free the retry timer (+0x40), the response timer (+0x3c) and the applicant list (+0x38).</summary>
+    void Destroy();
+
     ~TFunctionKey() override;
 
     /// <summary>Key via the USB object Key of the box (field +0x30).</summary>
@@ -382,9 +412,6 @@ public:
 
     /// <summary>Current local owner (field +0x34).</summary>
     TMLServerBaseComponent* LocalKeyOwner() const { return FLocalKeyOwner; }
-
-    /// <summary>Waiting applicants. Name not confirmed in the original.</summary>
-    const std::vector<TMLServerBaseComponent*>& Applicants() const { return applicants; }
 
     /// <summary>Event +0x28 (sender).</summary>
     TEvent<TObject*> OnChange;
@@ -443,6 +470,9 @@ class MLSRV_CPP_API TAudioLinkLogQuery final : public TObject
     explicit TAudioLinkLogQuery(TMLsystem* system);
 
 public:
+    /// <summary>Destructor 0x41d3cac: free the timer (+0x28) and the requester list (+0x30).</summary>
+    void Destroy();
+
 
     /// <summary>Destination of the running request (field +0x2c).</summary>
     uint8_t Destination() const { return FDestination; }
@@ -493,6 +523,9 @@ class MLSRV_CPP_API TAudioLinkLogServe final : public TObject
     explicit TAudioLinkLogServe(TMLsystem* system) : system(system) {}
 
 public:
+    /// <summary>Destructor 0x41d400c: free the listener list (+0x2c).</summary>
+    void Destroy();
+
 
     /// <summary>Field +0x28.</summary>
     bool Active() const { return FActive; }
@@ -565,6 +598,9 @@ class MLSRV_CPP_API TAudioLinkLog final : public TObject
     explicit TAudioLinkLog(TMLsystem* system);
 
 public:
+    /// <summary>Destructor 0x41d3b84: free Query (+0x28) and Serve (+0x2c).</summary>
+    void Destroy();
+
     ~TAudioLinkLog() override;
 
     /// <summary>Field +0x28.</summary>
@@ -594,6 +630,9 @@ class MLSRV_CPP_API TStandby final : public TMLServerBaseComponentWithState
     TStandby(bool debug, TMLsystem* system);
 
 public:
+    /// <summary>Destructor 0x41d4854: only the inherited TComponent.Destroy.</summary>
+    void Destroy();
+
 
     /// <summary>Result of the sequence (event +0x48: sender, success); Admin: 0x421242c.</summary>
     TEvent<TObject*, bool> OnResult;
@@ -636,6 +675,9 @@ class MLSRV_CPP_API TAutoClock final : public TMLServerBaseComponent
     explicit TAutoClock(TMLsystem* system);
 
 public:
+    /// <summary>Destructor 0x41d4d14: free the timer (+0x34).</summary>
+    void Destroy();
+
 
     /// <summary>0x41d4d48 / 0x41d4d50: timer; when switched on, immediately send the time to all.</summary>
     bool Enabled() const { return timer.Enabled(); }

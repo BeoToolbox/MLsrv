@@ -72,8 +72,6 @@ public:
     std::function<void()> SoundChanged;
     std::function<void(int, const std::string&)> Warning;
 
-    /// <summary>Every telegram to ("TX") and from ("RX") the box.</summary>
-    std::function<void(const std::string&, const std::vector<uint8_t>&)> Telegram;
 
     /// <summary>Exception in a command of the box thread (VCL displays it in the original).</summary>
     std::function<void(const std::exception&)> ThreadException;
@@ -156,7 +154,6 @@ private:
     static void OnActiveSourceChange(void* context, mlsrv_Object* sender, uint8_t source);
     static void OnSound(void* context);
     static void OnWarning(void* context, mlsrv_Object* sender, int32_t code, const char* text);
-    static void OnTelegram(void* context, const char* direction, const uint8_t* data, int32_t length);
     static void OnStopped(void* context, mlsrv_Object* sender);
 
     /// <summary>C#: admin.CentralSources.Devices.FirstOrDefault(d =&gt; d.Active).</summary>

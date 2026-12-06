@@ -37,7 +37,13 @@ public class TMLgenericDevice : TMLServerBaseComponentWithState
         SoftStandbyAnswer = true;
         lcsTimer = new TTimer { Interval = 10000, Enabled = false, OnTimer = OnLcsTimer };
         Reset(false);
-        InternetSwitch = system.InternetSwitch;
+        InternetSwitch = system.registry.RegReadInt(TMLserverSettings.BeoLinkPC, "InternetSwitch", 1);
+    }
+
+    /// <summary>Destructor (VMT −4), 0x41d6fc8: free the LCS timer (+0x44), then TComponent.Destroy. Rebuild: a timer is freed by switching it off.</summary>
+    public virtual void Destroy()
+    {
+        lcsTimer.Enabled = false;
     }
 
     /// <summary>TComponent.Owner.</summary>
@@ -939,6 +945,15 @@ public sealed class TMLlistenInDevice : TMLgenericDevice
         AcceptsNumber = true;
         RememberIrType2 = false;
         activeSourceTimer.OnTimer = OnActiveSourceTimer;
+    }
+
+    /// <summary>
+    /// Destructor 0x41d8cf8: free the ActiveSource timer (+0xd8), then the inherited destructor 0x41d6fc8.
+    /// </summary>
+    public override void Destroy()
+    {
+        activeSourceTimer.Enabled = false;
+        base.Destroy();
     }
 
     /// <summary>Wait time of the ActiveSource query in ms (0x41d9600 / 0x41d960c; admin: registry "TimeoutActiveSourceLogQuery").</summary>

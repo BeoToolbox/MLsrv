@@ -34,6 +34,12 @@ public:
     /// <summary>VMT +0x80, 0x41d6e28 ("Create"). Owner omitted as TComponent; it must be TMLcentralSources.</summary>
     TMLgenericDevice(TMLcentralSources* owner, TMLsystem* system);
 
+    /// <summary>
+    /// Destructor (VMT −4), 0x41d6fc8: free the LCS timer (+0x44), then TComponent.Destroy. C++ port: the Delphi
+    /// destructor body (a timer is freed by switching it off); the memory is released by the owner.
+    /// </summary>
+    virtual void Destroy();
+
     /// <summary>TComponent.Owner.</summary>
     TMLcentralSources& Owner() { return *FOwner; }
 
@@ -345,6 +351,9 @@ private:
 class MLSRV_CPP_API TMLlistenInDevice final : public TMLgenericDevice
 {
 public:
+    /// <summary>Destructor 0x41d8cf8: free the ActiveSource timer (+0xd8), then the inherited destructor 0x41d6fc8.</summary>
+    void Destroy() override;
+
     /// <summary>
     /// VMT +0x80, 0x41d8c28. The original sets +0x6c = 0 before the inherited Create, which sets it back to 1; so it
     /// stays 1 (here not cleared at all).

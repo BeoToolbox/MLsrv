@@ -3,10 +3,13 @@
 
 #include "../MLsrvControl/MLsrvControl.h"   // relative: "mlsrvcontrol.h" in include/ has the same name on case-insensitive file systems
 
+#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 using namespace MLsrvControl;
@@ -22,7 +25,8 @@ struct mlsrvcontrol
         mlsrvcontrol_source_cb Source = nullptr;
         mlsrvcontrol_sound_cb Sound = nullptr;
         mlsrvcontrol_warning_cb Warning = nullptr;
-        mlsrvcontrol_telegram_cb Telegram = nullptr;
+        mlsrvcontrol_ThreadException_cb ThreadException = nullptr;
+        void* ThreadExceptionContext = nullptr;
     };
     std::mutex callbacksLock;
     TCallbacks callbacks;
@@ -36,11 +40,51 @@ struct mlsrvcontrol
 
 namespace {
 
-// An exception must not leave a C function: it ends the process (std::terminate), as .NET fail-fast would.
+// ---- Errors: no exception leaves a C function; the last call of this thread keeps its message (see mlsrvcontrol.h) ----
+thread_local std::optional<std::string> lastError;
+
+// In a catch block: keep the message of the current exception.
+void KeepError()
+{
+    try
+    {
+        throw;
+    }
+    catch (const std::exception& e)
+    {
+        lastError = e.what();
+    }
+    catch (...)
+    {
+        lastError = "Unknown exception";
+    }
+}
+
+// Default value on an exception: 0, NULL or nothing.
 template <class F>
 auto Guard(F&& f) noexcept -> decltype(f())
 {
-    return f();
+    using R = decltype(f());
+    try
+    {
+        if constexpr (std::is_void_v<R>)
+        {
+            f();
+            lastError.reset();
+        }
+        else
+        {
+            R result = f();
+            lastError.reset();
+            return result;
+        }
+    }
+    catch (...)
+    {
+        KeepError();
+        if constexpr (!std::is_void_v<R>)
+            return R{};
+    }
 }
 
 int Int(bool value)
@@ -78,10 +122,10 @@ mlsrvcontrol* Wire(std::unique_ptr<mlsrvcontrol> c)
         if (cb.Warning != nullptr)
             cb.Warning(cb.Context, code, text.c_str());
     };
-    control.Telegram = [s](const std::string& direction, const std::vector<uint8_t>& bytes) {
+    control.ThreadException = [s](const std::exception& ex) {
         const auto cb = s->Callbacks();
-        if (cb.Telegram != nullptr)
-            cb.Telegram(cb.Context, direction.c_str(), bytes.data(), static_cast<int>(bytes.size()));
+        if (cb.ThreadException != nullptr)
+            cb.ThreadException(cb.ThreadExceptionContext, ex.what());
     };
     return c.release();
 }
@@ -110,11 +154,17 @@ mlsrvcontrol* mlsrvcontrol_CreateFromAdmin(mlsrv_TMLserverAdmin* admin)
 
 void mlsrvcontrol_Destroy(mlsrvcontrol* control)
 {
-    Guard([&] { delete control; });   // TMLserverControl disconnects and frees its own admin (mlsrv_TMLserverAdmin_Destroy)
+    Guard([&] {
+        // TMLserverControl disconnects and frees its own admin (mlsrv_TMLserverAdmin_Destroy). Dispose first, so that its
+        // exception reaches mlsrvcontrol_LastError; the object is freed anyway.
+        std::unique_ptr<mlsrvcontrol> owner(control);
+        if (owner)
+            owner->Control->Dispose();
+    });
 }
 
 void mlsrvcontrol_SetCallbacks(mlsrvcontrol* control, void* ctx, mlsrvcontrol_connected_cb connected, mlsrvcontrol_source_cb source,
-    mlsrvcontrol_sound_cb sound, mlsrvcontrol_warning_cb warning, mlsrvcontrol_telegram_cb telegram)
+    mlsrvcontrol_sound_cb sound, mlsrvcontrol_warning_cb warning)
 {
     Guard([&] {
         std::lock_guard<std::mutex> lock(control->callbacksLock);
@@ -123,8 +173,30 @@ void mlsrvcontrol_SetCallbacks(mlsrvcontrol* control, void* ctx, mlsrvcontrol_co
         control->callbacks.Source = source;
         control->callbacks.Sound = sound;
         control->callbacks.Warning = warning;
-        control->callbacks.Telegram = telegram;
     });
+}
+
+void mlsrvcontrol_ThreadException(mlsrvcontrol* control, mlsrvcontrol_ThreadException_cb callback, void* context)
+{
+    Guard([&] {
+        std::lock_guard<std::mutex> lock(control->callbacksLock);
+        control->callbacks.ThreadException = callback;
+        control->callbacks.ThreadExceptionContext = context;
+    });
+}
+
+int32_t mlsrvcontrol_LastError(char* buffer, int32_t size)
+{
+    if (!lastError)
+        return -1;
+    const auto length = static_cast<int32_t>(lastError->size()) + 1;
+    if (buffer != nullptr && size > 0)
+    {
+        const auto n = std::min(length - 1, size - 1);
+        std::copy_n(lastError->data(), n, buffer);
+        buffer[n] = '\0';
+    }
+    return length;
 }
 
 mlsrv_TMLserverAdmin* mlsrvcontrol_Admin(mlsrvcontrol* control)
@@ -150,6 +222,11 @@ int mlsrvcontrol_Connect(mlsrvcontrol* control, int timeoutMs)
 void mlsrvcontrol_Disconnect(mlsrvcontrol* control)
 {
     Guard([&] { control->Control->Disconnect(); });
+}
+
+void mlsrvcontrol_Dispose(mlsrvcontrol* control)
+{
+    Guard([&] { control->Control->Dispose(); });
 }
 
 int mlsrvcontrol_Connected(mlsrvcontrol* control)

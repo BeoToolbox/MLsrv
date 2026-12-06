@@ -31,6 +31,9 @@ class TPCsources;
 class MLSRV_CPP_API TPCMLmaster final : public TMLServerBaseComponentWithState
 {
 public:
+    /// <summary>Destructor 0x41ded64: free the device list (+0x58), the disconnect timer (+0x48) and the USU timer (+0x44).</summary>
+    void Destroy();
+
     /// <summary>
     /// VMT +0x68, 0x41dec44 (Create(AOwner, Debug, System, node)): only 0xC0 or 0xC1. TComponent.Create is not
     /// called. Timers UPDATE_SOURCE_USERS 600 ms and listener disconnect 2000 ms, both off.
@@ -182,6 +185,9 @@ private:
 class MLSRV_CPP_API TPCSLhandler final : public TMLServerBaseComponentWithState
 {
 public:
+    /// <summary>Destructor 0x41e1820: free the device list (+0x54).</summary>
+    void Destroy();
+
     /// <summary>
     /// VMT +0x68, 0x41e17c8 (Create(AOwner, System)): node 0xC2; PictureFormat and KeepAspectRatio from the registry
     /// (0x41e26ec). No TComponent.Create, no SetDebug. <paramref name="registry"/> is rebuild-specific.
@@ -283,18 +289,18 @@ class MLSRV_CPP_API TPCsources final : public TMLServerBaseComponentWithState
 {
 public:
     /// <summary>
+    /// Destructor 0x41ddea0: free SLhandler (+0x90), VideoMaster (+0x8c), AudioMaster (+0x88), the devices +0xa8 … +0x94 and
+    /// the device list (+0x48). The devices +0xac … +0xb8 are not freed in the original.
+    /// </summary>
+    void Destroy();
+
+    /// <summary>
     /// VMT +0x68, 0x41dd55c (Create(AOwner, Debug, System, MitTV, MitSL)); the admin passes Debug (+0x24), MLsystem,
     /// LocalTVavailable and InternetSwitch. Owner omitted (the admin owns the object); <paramref name="registry"/> is
     /// rebuild-specific (registry access of the devices and of TPCSLhandler).
     /// </summary>
     TPCsources(bool debug, TMLsystem* system, bool localTvAvailable, bool withSl, TMLserverSettings& registry);
     ~TPCsources() override;
-
-    /// <summary>
-    /// Registry "SystemConfiguration" (TMLsystem +0x24). Rebuild-specific shortcut for the IPC units; TPCsources itself
-    /// reads it via the system.
-    /// </summary>
-    int SystemConfiguration() const;
 
     /// <summary>Field +0x44 MitSL (interface group system: TSystem.Connected reads it for Option[2]).</summary>
     bool WithSl() const { return withSl; }

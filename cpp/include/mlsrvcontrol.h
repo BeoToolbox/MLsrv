@@ -14,6 +14,13 @@
  * mlsrvcontrol_Admin gives the low-level handle of mlsrv.h (library mlsrv, which mlsrvcontrol uses) for everything this
  * interface does not offer; it stays valid until mlsrvcontrol_Destroy (mlsrvcontrol_Create) or until the caller
  * destroys it (mlsrvcontrol_CreateFromAdmin).
+ *
+ * Errors as in mlsrv.h: no exception leaves a function. An mlsrvcontrol_ function that catches an exception (also one
+ * of MLsrv, e.g. mlsrvcontrol_Create with a NULL settings) returns 0, NULL or nothing and keeps the message for the
+ * calling thread: mlsrvcontrol_LastError; a call that does not throw clears it. An exception in the box thread (a
+ * command, the timers, reading the box, an event handler) goes to mlsrvcontrol_ThreadException, as C#
+ * TMLserverControl.ThreadException; the box thread goes on. A function posted with mlsrvcontrol_Post checks
+ * mlsrv_LastError itself.
  */
 #ifndef MLSRVCONTROL_H
 #define MLSRVCONTROL_H
@@ -45,7 +52,7 @@ typedef void (*mlsrvcontrol_connected_cb)(void* ctx, int connected);
 typedef void (*mlsrvcontrol_source_cb)   (void* ctx, uint8_t source, int position);
 typedef void (*mlsrvcontrol_sound_cb)    (void* ctx);
 typedef void (*mlsrvcontrol_warning_cb)  (void* ctx, int code, const char* text);
-typedef void (*mlsrvcontrol_telegram_cb) (void* ctx, const char* direction, const uint8_t* data, int length);
+typedef void (*mlsrvcontrol_ThreadException_cb)(void* context, const char* message);
 
 /* Admin with the start values of BeoIpcML (MLsrvRegistrySettingsRead defaults) on the settings of the caller
    (mlsrv_TMLserverSettings_Create, freed by the caller after mlsrvcontrol_Destroy); systemConfiguration 3 as default.
@@ -57,7 +64,13 @@ MLSRVCONTROL_API mlsrvcontrol* mlsrvcontrol_CreateFromAdmin(mlsrv_TMLserverAdmin
 MLSRVCONTROL_API void mlsrvcontrol_Destroy(mlsrvcontrol* control);
 MLSRVCONTROL_API void mlsrvcontrol_SetCallbacks(mlsrvcontrol* control, void* ctx, mlsrvcontrol_connected_cb connected,
                                                 mlsrvcontrol_source_cb source, mlsrvcontrol_sound_cb sound,
-                                                mlsrvcontrol_warning_cb warning, mlsrvcontrol_telegram_cb telegram);
+                                                mlsrvcontrol_warning_cb warning);
+/* Exception in the box thread (TMLserverControl.ThreadException): message (UTF-8). Arrives from the box thread; NULL
+   removes the callback. */
+MLSRVCONTROL_API void mlsrvcontrol_ThreadException(mlsrvcontrol* control, mlsrvcontrol_ThreadException_cb callback, void* context);
+/* Message of the exception the last mlsrvcontrol_ function of this thread caught (string pattern of mlsrv.h: bytes
+   including the terminating 0); -1: that call did not throw. Does not change it. */
+MLSRVCONTROL_API int32_t mlsrvcontrol_LastError(char* buffer, int32_t size);
 /* The low-level server (mlsrv.h). */
 MLSRVCONTROL_API mlsrv_TMLserverAdmin* mlsrvcontrol_Admin(mlsrvcontrol* control);
 
@@ -70,6 +83,9 @@ MLSRVCONTROL_API int  mlsrvcontrol_InvokeRequired(mlsrvcontrol* control);
 MLSRVCONTROL_API int  mlsrvcontrol_Connect(mlsrvcontrol* control, int timeoutMs);
 /* Stop the server (at most 400 ms as BeoIpcML) and close the box. Blocks. */
 MLSRVCONTROL_API void mlsrvcontrol_Disconnect(mlsrvcontrol* control);
+/* TMLserverControl.Dispose: Disconnect; without Connect only end the box thread. The object stays until
+   mlsrvcontrol_Destroy (which calls it too). */
+MLSRVCONTROL_API void mlsrvcontrol_Dispose(mlsrvcontrol* control);
 
 /* Properties */
 MLSRVCONTROL_API int     mlsrvcontrol_Connected(mlsrvcontrol* control);

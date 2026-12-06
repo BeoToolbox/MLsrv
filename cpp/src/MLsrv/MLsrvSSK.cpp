@@ -21,6 +21,13 @@ TMLserverStateStack::TMLserverStateStack(THWpostOffice* postOffice) : postOffice
     FEnabled = true;
 }
 
+void TMLserverStateStack::Destroy()
+{
+    components.clear();
+    timer.Enabled(false);
+    queue.clear();
+}
+
 TMLserverStateStack::~TMLserverStateStack() = default;
 
 void TMLserverStateStack::Register(TMLServerBaseComponentWithState* component)

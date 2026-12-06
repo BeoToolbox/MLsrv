@@ -267,7 +267,7 @@ public class MLgenDevTests
         radio.SendNumber(105);
         // The first key press (1) is already running and waiting for the key, 0 and 5 wait at the stack.
         Assert.Equal((4, 1), (radio.State, radio.SubState));
-        Assert.Equal([0, 5], s.Rig.Stack.Queue.Select(r => (int)r.P2));
+        Assert.Equal([0, 5], s.Rig.Stack.Queue().Select(r => (int)r.P2));
         Assert.Equal(5, radio.LastDigit);
     }
 

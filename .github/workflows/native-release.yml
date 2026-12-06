@@ -1,4 +1,4 @@
-# Builds the native (Native AOT) programs for every platform and the .NET libraries, and attaches them to a GitHub release.
+# Builds the .NET libraries and the C++ libraries and programs for every platform, and attaches them to a GitHub release.
 # Runs when a tag v* is pushed (for example v1.0.0), or by hand ("Run workflow") with an existing tag.
 name: Native release
 
@@ -18,51 +18,7 @@ env:
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { rid: win-x64,     os: windows-latest }
-          - { rid: win-arm64,   os: windows-11-arm }
-          - { rid: linux-x64,   os: ubuntu-latest }
-          - { rid: linux-arm64, os: ubuntu-24.04-arm }
-          - { rid: osx-arm64,   os: macos-latest }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.TAG }}
-
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 11.0.x
-
-      - name: Linux build prerequisites
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
-
-      - name: Publish BeoPort.Cli
-        run: dotnet publish dotnetnative/BeoPort.Cli/BeoPort.Cli.csproj -c Release -r ${{ matrix.rid }} -o dotnetnative/out/${{ matrix.rid }}
-
-      - name: Publish MLsrv.Native
-        run: dotnet publish dotnetnative/MLsrv.Native/MLsrv.Native.csproj -c Release -r ${{ matrix.rid }} -o dotnetnative/out/${{ matrix.rid }}-lib
-
-      - name: Package
-        shell: pwsh
-        run: |
-          foreach ($p in @(@("dotnetnative/out/${{ matrix.rid }}", "BeoPort.Cli"), @("dotnetnative/out/${{ matrix.rid }}-lib", "MLsrv.Native"))) {
-            Remove-Item "$($p[0])/*.pdb", "$($p[0])/*.dbg", "$($p[0])/*.dSYM" -Recurse -ErrorAction SilentlyContinue
-            Copy-Item "${{ runner.os == 'Windows' && 'windows' || runner.os == 'Linux' && 'linux' || 'macos' }}/*" $p[0]   # USB setup and readme of the platform
-            Compress-Archive -Path "$($p[0])/*" -DestinationPath "$($p[1])-${{ matrix.rid }}.zip"
-          }
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: native-${{ matrix.rid }}
-          path: "*-${{ matrix.rid }}.zip"
-
-  # The .NET libraries (MLsrv.dll, MLsrvControl.dll, LibUsbDotNet): one zip for every platform, needs .NET 11.
+  # The .NET libraries (MLsrv.Net.dll, MLsrvControl.Net.dll, LibUsbDotNet): one zip for every platform, needs .NET 11.
   dotnet:
     runs-on: ubuntu-latest
     steps:
@@ -75,7 +31,7 @@ jobs:
           dotnet-version: 11.0.x
 
       - name: Publish MLsrvControl
-        run: dotnet publish dotnet/src/MLsrvControl/MLsrvControl.csproj -c Release -o out/dotnet
+        run: dotnet publish dotnet/src/MLsrvControl/MLsrvControl.Net.csproj -c Release -o out/dotnet
 
       - name: Package
         run: |
@@ -89,7 +45,7 @@ jobs:
           name: dotnet-libs
           path: MLsrv-dotnet.zip
 
-  # The C++ port (cpp): tests, then mlsrv and mlsrvcontrol with mlsrv.h and mlsrvcontrol.h and BeoPort.Cli per platform.
+  # The C++ port (cpp): tests, then mlsrv and mlsrvcontrol with mlsrv.h and mlsrvcontrol.h and beoport-cli per platform.
   cpp:
     strategy:
       fail-fast: false
@@ -137,7 +93,7 @@ jobs:
           $out = "cpp/out/${{ matrix.rid }}"
           New-Item -ItemType Directory -Force $out | Out-Null
           Copy-Item cpp/include/*.h $out
-          Get-ChildItem cpp/build -File | Where-Object { $_.Name -match '^(lib)?mlsrv(control)?\.(dll|lib|so|dylib)$' -or $_.Name -match '^BeoPort\.Cli(\.exe)?$' } | Copy-Item -Destination $out
+          Get-ChildItem cpp/build -File | Where-Object { $_.Name -match '^(lib)?mlsrv(control)?\.(dll|lib|so|dylib)$' -or $_.Name -match '^beoport-cli(\.exe)?$' } | Copy-Item -Destination $out
           Copy-Item "${{ runner.os == 'Windows' && 'windows' || runner.os == 'Linux' && 'linux' || 'macos' }}/*" $out   # USB setup and readme of the platform
           Compress-Archive -Path "$out/*" -DestinationPath "MLsrv.Cpp-${{ matrix.rid }}.zip"
 
@@ -146,10 +102,8 @@ jobs:
           name: cpp-${{ matrix.rid }}
           path: "MLsrv.Cpp-${{ matrix.rid }}.zip"
 
-  # A failed C++ build does not hold back the release; its zips are then missing.
   release:
-    needs: [build, dotnet, cpp]
-    if: always() && needs.build.result == 'success' && needs.dotnet.result == 'success'
+    needs: [dotnet, cpp]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -164,10 +118,8 @@ jobs:
           cat > notes.md <<'EOF'
           | Download | What it is | Needs .NET |
           |---|---|---|
-          | `MLsrv-dotnet.zip` | .NET libraries for your own .NET program: `MLsrv.dll` (low level), `MLsrvControl.dll` (high level), LibUsbDotNet. Same zip for every platform. | .NET 11 |
-          | `BeoPort.Cli-<platform>.zip` | Ready-to-run command line program. | no |
-          | `MLsrv.Native-<platform>.zip` | C library with `mlsrv.h` (the C# code, Native AOT), for programs not written in .NET. | no |
-          | `MLsrv.Cpp-<platform>.zip` | C++ port: `mlsrv` with `mlsrv.h` and `mlsrvcontrol` with `mlsrvcontrol.h`, and `BeoPort.Cli`. | no |
+          | `MLsrv-dotnet.zip` | .NET libraries for your own .NET program: `MLsrv.Net.dll` (low level), `MLsrvControl.Net.dll` (high level), LibUsbDotNet. Same zip for every platform. | .NET 11 |
+          | `MLsrv.Cpp-<platform>.zip` | Ready-to-run command line program `beoport-cli`, and the C libraries for programs not written in .NET: `mlsrv` with `mlsrv.h`, `mlsrvcontrol` with `mlsrvcontrol.h`. | no |
 
           Platforms: `win-x64`, `win-arm64`, `linux-x64`, `linux-arm64`, `osx-arm64`.
           EOF

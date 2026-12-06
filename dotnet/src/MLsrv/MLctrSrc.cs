@@ -44,18 +44,40 @@ public sealed class TMLcentralSources : TMLServerBaseComponentWithState
         foreach (var device in devices)
         {
             device.OnActiveChange += DeviceActiveChange;
-            device.OnMuteByMaster += (sender, value) => OnMuteByMaster?.Invoke(sender, value);
-            device.OnReplaced += (sender, value) => OnReplaced?.Invoke(sender, value);
-            device.OnStateChange += DoOnStateChange;
-            device.OnStandby += sender => OnStandby?.Invoke(sender);
-            device.OnReselected += sender => OnReselected?.Invoke(sender);
-            device.OnHardStandbyFail += sender => OnHardStandbyFail?.Invoke(sender);
-            device.OnConnectionChange += sender => OnConnectionChange?.Invoke(sender);
-            device.OnSelectRejected += (sender, code) => OnSelectRejected?.Invoke(sender, code);
-            device.OnNetSourceReplaced += (sender, source) => OnNetSourceReplaced?.Invoke(sender, source);
-            device.OnSystemStatus += sender => OnSystemStatus?.Invoke(sender);
+            device.OnMuteByMaster += DeviceMuteByMaster;
+            device.OnReplaced += DeviceReplaced;
+            device.OnStateChange += DeviceStateChange;
+            device.OnStandby += DeviceStandby;
+            device.OnReselected += DeviceReselected;
+            device.OnHardStandbyFail += DeviceHardStandbyFail;
+            device.OnConnectionChange += DeviceConnectionChange;
+            device.OnSelectRejected += DeviceSelectRejected;
+            device.OnNetSourceReplaced += DeviceNetSourceReplaced;
+            device.OnSystemStatus += DeviceSystemStatus;
         }
-        ListenIn.OnStateChange += DoOnStateChange;
+        ListenIn.OnStateChange += DeviceStateChange;
+    }
+
+    /// <summary>
+    /// Destructor 0x41d9b6c: free ListenIn (+0xb0), the devices +0xb4 … +0xe4 and the device list (+0x48).
+    /// </summary>
+    public void Destroy()
+    {
+        ListenIn.Destroy();
+        Radio.Destroy();
+        Cd.Destroy();
+        Atape.Destroy();
+        Tv?.Destroy();
+        Vtape?.Destroy();
+        Vtape2?.Destroy();
+        Vaux?.Destroy();
+        Sat?.Destroy();
+        Nradio.Destroy();
+        Nmusic.Destroy();
+        Dvd?.Destroy();
+        Aaux.Destroy();
+        DoorCamera?.Destroy();
+        devices.Clear();
     }
 
     // Devices (fields +0xb4 … +0xe4); the video devices are null with SystemConfiguration 2.
@@ -261,6 +283,39 @@ public sealed class TMLcentralSources : TMLServerBaseComponentWithState
         devices.Add(device);
         return device;
     }
+
+    // Relays of the device events (method pointers set in the constructor 0x41d99e3 … 0x41d9b06): if the event of the
+    // central is assigned, call it with the sender of the device and its argument.
+
+    /// <summary>0x41da0c0: device event +0x88 → event +0x68.</summary>
+    private void DeviceMuteByMaster(object sender, bool value) => OnMuteByMaster?.Invoke(sender, value);
+
+    /// <summary>0x41da0d4: device event +0x90 → event +0x70.</summary>
+    private void DeviceReplaced(object sender, bool value) => OnReplaced?.Invoke(sender, value);
+
+    /// <summary>0x41da104: device event +0x38 (also of ListenIn) → event +0x38.</summary>
+    private void DeviceStateChange(object sender) => DoOnStateChange(sender);
+
+    /// <summary>0x41da118: device event +0x98 → event +0x78.</summary>
+    private void DeviceStandby(object sender) => OnStandby?.Invoke(sender);
+
+    /// <summary>0x41da0a4: device event +0xa0 → event +0x80.</summary>
+    private void DeviceReselected(object sender) => OnReselected?.Invoke(sender);
+
+    /// <summary>0x41da12c: device event +0xa8 → event +0x88.</summary>
+    private void DeviceHardStandbyFail(object sender) => OnHardStandbyFail?.Invoke(sender);
+
+    /// <summary>0x41da148: device event +0xb0 → event +0x90.</summary>
+    private void DeviceConnectionChange(object sender) => OnConnectionChange?.Invoke(sender);
+
+    /// <summary>0x41da0e8: device event +0xc0 → event +0x98.</summary>
+    private void DeviceSelectRejected(object sender, byte code) => OnSelectRejected?.Invoke(sender, code);
+
+    /// <summary>0x41da2b8: device event +0xb8 → event +0xa0.</summary>
+    private void DeviceNetSourceReplaced(object sender, byte source) => OnNetSourceReplaced?.Invoke(sender, source);
+
+    /// <summary>0x41da2d4: device event +0xc8 → event +0xa8.</summary>
+    private void DeviceSystemStatus(object sender) => OnSystemStatus?.Invoke(sender);
 
     // 0x41da014 (device event +0x78): if the device is now running, all other running devices with a different source
     // are signed off at the master via SoftStandby (except +0x4d); then +0x50 and +0x58 with the active source.

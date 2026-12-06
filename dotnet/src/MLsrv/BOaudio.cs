@@ -54,6 +54,16 @@ public sealed class TBOaudio
         MixerPriority = registry.RegReadInt(Key, "MixerPriority", 100);
     }
 
+    /// <summary>
+    /// Destructor 0x41e6cf4: free the adjust timer (+0x7c), the display timer (+0x80) and the registry (+0x78; here the
+    /// host's TMLserverSettings, which stays).
+    /// </summary>
+    public void Destroy()
+    {
+        adjustTimer.Enabled = false;
+        displayTimer.Enabled = false;
+    }
+
     // ---- Fields ----
 
     /// <summary>Volume raw (field +0x60, start 0).</summary>

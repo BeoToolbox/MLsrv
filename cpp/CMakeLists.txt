@@ -7,6 +7,10 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Static CRT for all targets: the DLLs and EXEs need no VC++ runtime on the target machine. The C interfaces pass no
+# CRT objects (memory to free, FILE*, std:: types) across the DLL boundaries.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 # Only the C API (and the C++ classes marked MLSRV_CPP_API) leave the shared libraries.
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
@@ -61,10 +65,11 @@ target_compile_definitions(mlsrvcontrol PRIVATE MLSRVCONTROL_BUILD)
 target_include_directories(mlsrvcontrol PUBLIC include PRIVATE src/MLsrvControl)
 target_link_libraries(mlsrvcontrol PUBLIC mlsrv PRIVATE Threads::Threads)
 
-# ---- BeoPort.Cli ----
+# ---- beoport-cli ----
 # C++ port of dotnet/tools/BeoPort.Cli: development tool, uses mlsrv and mlsrvcontrol only through mlsrv.h and mlsrvcontrol.h.
-add_executable(BeoPort.Cli tools/BeoPort.Cli/BeoPort.Cli.cpp)
-target_link_libraries(BeoPort.Cli PRIVATE mlsrvcontrol mlsrv)
+# Lower case with hyphen, as usual for programs on Linux; the same name on every platform.
+add_executable(beoport-cli tools/beoport-cli/beoport-cli.cpp)
+target_link_libraries(beoport-cli PRIVATE mlsrvcontrol mlsrv)
 
 # ---- tests ----
 # The tests compile the sources directly (MLSRV_STATIC): no export macros, no shared library needed next to the test.

@@ -1,6 +1,8 @@
 // C++ port of MLgenDev.cs.
 #include "MLgenDev.h"
 
+#include "MLsrvAdm.h"
+
 #include "MLctrSrc.h"
 #include "MLsystem.h"
 
@@ -27,7 +29,12 @@ TMLgenericDevice::TMLgenericDevice(TMLcentralSources* owner, TMLsystem* system) 
     // C++ port: in the constructor of the base class this calls TMLgenericDevice::Reset, not an override (C#: virtual
     // dispatch to TMLlistenInDevice.Reset, which additionally switches off its timer; same effect, see there).
     Reset(false);
-    FInternetSwitch = system->InternetSwitch();
+    FInternetSwitch = system->registry.RegReadInt(TMLserverSettings::BeoLinkPC, "InternetSwitch", 1);
+}
+
+void TMLgenericDevice::Destroy()
+{
+    lcsTimer.Enabled(false);
 }
 
 void TMLgenericDevice::FriendlyName(const std::string& value)
@@ -847,6 +854,12 @@ TMLlistenInDevice::TMLlistenInDevice(TMLcentralSources* owner, TMLsystem* system
     FAcceptsNumber = true;
     FRememberIrType2 = false;
     activeSourceTimer.OnTimer([this] { OnActiveSourceTimer(); });
+}
+
+void TMLlistenInDevice::Destroy()
+{
+    activeSourceTimer.Enabled(false);
+    TMLgenericDevice::Destroy();
 }
 
 void TMLlistenInDevice::Reset(bool notify)

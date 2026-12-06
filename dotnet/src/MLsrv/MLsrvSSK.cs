@@ -49,6 +49,16 @@ public sealed class TMLserverStateStack
         Enabled = true;
     }
 
+    /// <summary>
+    /// Destructor 0x420eba4: free the component list (+0x30), the timer (+0x28) and the queue (+0x2c).
+    /// </summary>
+    public void Destroy()
+    {
+        components.Clear();
+        timer.Enabled = false;
+        queue.Clear();
+    }
+
     /// <summary>Field +0x34: stack accepts requests and starts them.</summary>
     public bool Enabled { get; set; }
 
@@ -62,8 +72,6 @@ public sealed class TMLserverStateStack
         set => timer.Interval = value;
     }
 
-    /// <summary>Waiting requests, front one first. Name not confirmed in the original.</summary>
-    public IReadOnlyList<TStateRecord> Queue => queue;
 
     /// <summary>+0x34, 0x420ebf0: add component if not yet present.</summary>
     public void Register(TMLServerBaseComponentWithState component)

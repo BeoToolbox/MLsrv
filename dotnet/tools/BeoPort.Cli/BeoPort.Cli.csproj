@@ -1,8 +1,8 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\MLsrv\MLsrv.csproj" />
-    <ProjectReference Include="..\..\src\MLsrvControl\MLsrvControl.csproj" />
+    <ProjectReference Include="..\..\src\MLsrv\MLsrv.Net.csproj" />
+    <ProjectReference Include="..\..\src\MLsrvControl\MLsrvControl.Net.csproj" />
   </ItemGroup>
 
   <PropertyGroup>

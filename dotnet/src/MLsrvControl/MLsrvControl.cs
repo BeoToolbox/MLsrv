@@ -34,7 +34,6 @@ public sealed class TMLserverControl : IDisposable
             SourceChanged?.Invoke(source, admin.CentralSources.FindBySource(source)?.StatusPosition ?? 0);
         admin.BOaudio.OnSound += () => SoundChanged?.Invoke();
         admin.PostOffice.OnWarning += (_, code, text) => Warning?.Invoke(code, text);
-        admin.PostOffice.USBproxy.Telegram += (direction, bytes) => Telegram?.Invoke(direction, bytes);
         thread = new Thread(Run) { IsBackground = true, Name = "MLserverAdmin" };
         thread.Start();
     }
@@ -67,9 +66,6 @@ public sealed class TMLserverControl : IDisposable
 
     public event Action? SoundChanged;
     public event Action<int, string>? Warning;
-
-    /// <summary>Every telegram to ("TX") and from ("RX") the box.</summary>
-    public event Action<string, byte[]>? Telegram;
 
     /// <summary>Exception in a command of the box thread (VCL displays it in the original).</summary>
     public event Action<Exception>? ThreadException;

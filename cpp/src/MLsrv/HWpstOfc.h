@@ -2,9 +2,12 @@
 // Original: unit HWpstOfc (0x41cab48–0x41d0fb0). All methods run in the box thread of the host (TMLserverControl in MLsrvControl).
 // Internally the original works with ordinals (tables 0x421a784 service, 0x421a7a8 object); the rebuild uses
 // the codes directly (UsbService/UsbObject), the result on the wire is the same.
-// Not rebuilt: TBLactiveFlash (flashing the box firmware, 0x41d0068 ff.) and TRS232MLproxy (gray box on the
-// COM port via the VXD driver fnVXDBOconfig): on Windows NT the original always takes USB (0x41cb4f9), a
-// VXD does not exist there.
+// Not rebuilt: TRS232MLproxy (0x41c8f50–0x41c9434, gray box on the COM port): it does not use the COM port itself
+// but the Windows 9x VXD driver \\.\VML_L2D.VXD (unit 0x41c84d0, DeviceIoControl, fnVXDBOconfig). On Windows NT
+// the original always takes USB (see the constructor of THWpostOffice) and never creates it; a VXD does not exist
+// there. Never reached on NT therefore: L2 error 0x41c9028 ("L2 Communication failure: "), Create 0x41c90cc,
+// Destroy 0x41c9174, window procedure 0x41c91a8, VMT +0x10 0x41c92ec, transmit 0x41c9314, 0x41c9404, and the RS232
+// handlers of THWpostOffice 0x41cb9dc / 0x41cbaac.
 #pragma once
 
 #include "ExtCtrls.h"
@@ -13,6 +16,8 @@
 #include "usbdvtp.h"
 
 #include <cstdint>
+#include <fstream>
+#include <functional>
 #include <initializer_list>
 #include <memory>
 #include <optional>
@@ -22,6 +27,7 @@
 namespace mlsrv {
 
 class THWpostOffice;
+class TBLactiveFlash;
 class UsbDevice;
 
 /// <summary>
@@ -29,6 +35,8 @@ class UsbDevice;
 /// to the box driver with read thread. Deviation (for technical reasons): the original talks to the driver
 /// beopcusb.sys, the rebuild to WinUSB or libusb; the read thread is replaced by Poll in
 /// the box thread of the host (see TUSBMLproxy.Poll). Only the interface used by TUSBMLproxy is rebuilt.
+/// Agreed replacement (docs/Architektur.md): every procedure of the original class and of its read thread
+/// TMLServerWDMReadThread is assigned to the member that replaces it (see the member comments).
 /// </summary>
 class MLSRV_CPP_API TMLServerWDM final : public TMLServerBaseObject
 {
@@ -36,8 +44,19 @@ public:
     static constexpr int VendorId = 0x0CD4;
     static constexpr int ProductId = 0x0101;
 
+    /// <summary>
+    /// VMT +0x0c, 0x41c6614 (Create): Name "MLServerWDM___". Replaced: the read thread (TMLServerWDMReadThread.Create
+    /// 0x41c632c, GlobalAlloc read buffer) and the critical section of Transmit are not needed (see Poll).
+    /// </summary>
     TMLServerWDM();
     ~TMLServerWDM() override;
+
+    /// <summary>
+    /// Destructor 0x41c66c0 ("Destroy BEGIN/END"): SetConnected(false), then free the read thread (+0x18) and the
+    /// critical section (+0x4c), inherited 0x41c5bd4. Replaced: the rebuild has neither; "INTERNAL ERROR: Destroy while
+    /// InTransmit" cannot occur because Write is synchronous.
+    /// </summary>
+    void Destroy() override;
 
     /// <summary>Field +0x2c.</summary>
     bool Connected() const { return device != nullptr; }
@@ -48,21 +67,38 @@ public:
     /// <summary>Event +0x60: device opened/closed or removed.</summary>
     TEvent<TObject*> OnDeviceChange;
 
-    /// <summary>VMT +0x18: open or close the device. Assumption: without a device there is an exception ("USB Device not found").</summary>
+    /// <summary>
+    /// VMT +0x18, 0x41c6b60 ("Connect BEGIN", CreateFile on "\PIPE00"/"\PIPE01"): open or close the device. Replaces also
+    /// VMT +0x1c, 0x41c69a4 (device path via SetupDiGetClassDevs / SetupDiGetDeviceInterfaceDetail; here UsbDevice::Open),
+    /// 0x41c6404 (no new handle while the read thread runs), 0x41c64f4 (start the read thread, "Must define FileHandle
+    /// before Thread Resume") and 0x41c6274 (exception class EMLServerWDM; here InvalidOperationException).
+    /// Assumption: without a device there is an exception ("USB Device not found").
+    /// </summary>
     void SetConnected(bool value);
 
-    /// <summary>VMT +0x28: 0 = written, otherwise error code.</summary>
+    /// <summary>
+    /// VMT +0x28, 0x41c7554 ("Transmit BEGIN", WriteFile with overlapped wait): 0 = written, otherwise error code. Replaces
+    /// also VMT +0x20, 0x41c6ae0 ("Not Connected to USB Device": here -1) and 0x41c71d4 ("Reconnect" after a failed
+    /// WriteFile; here the error code goes to the caller).
+    /// </summary>
     int Write(const std::vector<uint8_t>& data);
 
 private:
     // C# internal: TUSBMLproxy.Poll reads the box through it.
     friend class TUSBMLproxy;
 
-    /// <summary>Read one USB packet (at most 9 bytes) and report it; on a read error the device counts as removed. Rebuild-specific.</summary>
+    /// <summary>
+    /// Read one USB packet (at most 9 bytes) and report it; on a read error the device counts as removed. Agreed
+    /// addition; replaces the read thread: Execute 0x41c6550 (ReadFileEx, SleepEx), thread VMT 0x41c648c and 0x41c64e0,
+    /// the completion callback 0x41c5f5c, the access checks of the receive buffer 0x41c646c / 0x41c647c / 0x41c63b0,
+    /// fetching the received bytes 0x41c67b4, VMT +0x10, 0x41c73f0 ("Receive BEGIN"), the read error 0x41c68a4
+    /// ("ReadError: 0x…", "Forcing Disconnect") and VMT +0x24, 0x41c73d8 (forced disconnect).
+    /// </summary>
     void Poll(int timeoutMs);
 
     static constexpr int MaxPacketSize = 9;
 
+    /// <summary>Replaces VMT +0x14, 0x41c6b24 (CloseHandle of the pipes) and the destructor of the read thread 0x41c6374.</summary>
     void Close();
 
     std::unique_ptr<UsbDevice> device;
@@ -77,6 +113,7 @@ private:
 class MLSRV_CPP_API TUSBMLproxy final : public TMLServerBaseObject
 {
     friend class THWpostOffice;
+    friend class TBLactiveFlash;
 
     /// <summary>VMT +0x1c, 0x41cd0a0 ("CreateInit BEGIN/END").</summary>
     TUSBMLproxy(THWpostOffice* postOffice, bool debug, bool debugAll, uint16_t delayInitialise, uint8_t konst1,
@@ -87,6 +124,9 @@ public:
 
     /// <summary>Field +0x18: driver access.</summary>
     TMLServerWDM& WDM() { return *FWDM; }
+
+    /// <summary>Field +0x1c: flashing the box firmware from an Intel HEX file.</summary>
+    TBLactiveFlash& Flash() { return *FFlash; }
 
     /// <summary>Field +0x4a: firmware of the box (Versions byte 3/4; registry "FirmSWver").</summary>
     uint16_t FirmSWver() const { return FFirmSWver; }
@@ -116,7 +156,7 @@ public:
     uint16_t TGinterByteTimeout() const { return FTGinterByteTimeout; }
     void TGinterByteTimeout(uint16_t value) { FTGinterByteTimeout = value; }
 
-    /// <summary>Field +0x5a: wait time for the flash answer in ms (registry "TimeoutFlashResult"; flashing not rebuilt).</summary>
+    /// <summary>Field +0x5a: wait time for the flash answer in ms (registry "TimeoutFlashResult").</summary>
     uint16_t FlashResultTimeout() const { return FFlashResultTimeout; }
     void FlashResultTimeout(uint16_t value) { FFlashResultTimeout = value; }
 
@@ -153,17 +193,20 @@ public:
     /// <summary>Event +0xa8: received payload (without frame) with object.</summary>
     TEvent<TObject*, UsbObject, const std::vector<uint8_t>&> OnReceive;
 
-    /// <summary>
-    /// Sent ("TX") and received ("RX") telegrams in the USB frame. Rebuild-specific; corresponds to the debug lines
-    /// "TX: "/"RX: " of the original.
-    /// </summary>
-    TEvent<const std::string&, const std::vector<uint8_t>&> Telegram;
+    /// <summary>Event +0xc8: the box acknowledged STP/Flash (or the acknowledgement was simulated after a timeout). Name not confirmed in the original.</summary>
+    TEvent<TObject*> OnFlashStopAck;
 
     /// <summary>VMT +0x00, 0x41cd4c0.</summary>
     void SetDebug(bool value) override;
 
     /// <summary>VMT +0x04, 0x41cd4ec.</summary>
     void SetDebugAll(bool value) override;
+
+    /// <summary>
+    /// Destructor 0x41cd3b4 ("Destroy BEGIN/END"): free the flash object and the timers, detach and free the
+    /// driver access, release the queues (DeallocateHWnd: MLsrv has no window).
+    /// </summary>
+    void Destroy() override;
 
     /// <summary>VMT +0x24, 0x41cf888: WR/ML into the queue, everything else immediately to the box.</summary>
     void TransmitRaw(uint8_t serviceObject, const std::vector<uint8_t>& data);
@@ -221,16 +264,24 @@ private:
     void ReceiveTelegram(const std::vector<uint8_t>& t);
     void ReceiveMLstatus(const std::vector<uint8_t>& t);
     void ReceiveVersions(const std::vector<uint8_t>& t);
-    void ReceiveFlash();
+    void ReceiveFlash(const std::vector<uint8_t>& t);
+    void FlashStart(bool extended);
+    void FlashStop(bool sendStop);
+    void FlashError(uint8_t code);
+    void DoOnFlashEnd(int count, bool& cancel);
+    void FlashStopAck();
+    void tmrFlash();
     void SendNextML();
     void WritePipe(const std::vector<uint8_t>& frame);
     static std::string Hex(const std::vector<uint8_t>& bytes);
 
     THWpostOffice* postOffice;                     // +0x34
     std::unique_ptr<TMLServerWDM> FWDM;            // +0x18
+    std::unique_ptr<TBLactiveFlash> FFlash;        // +0x1c
     TTimer startDelayTimer;                        // +0x20
     TTimer initTimeoutTimer;                       // +0x24
     TTimer txBufFreeTimer;                         // +0x28
+    TTimer flashTimer;                             // +0x2c
     TTimer unsuspendTimer;                         // +0x30
     std::vector<uint8_t> rxBuffer;                 // +0x38/+0x3c
     uint32_t rxLastTick = 0;                       // +0x40
@@ -238,9 +289,29 @@ private:
     uint8_t konst1;                                // +0x48
     uint8_t nodeAdr;                               // +0x49
     bool mlStartSent = false, mlStopSent = false;  // +0x52, +0x53
-    bool flashActive = false, flashStopSent = false; // +0x55, +0x56 (flashing not rebuilt, stay off)
+    bool flashActive = false;                      // +0x55 (TBLactiveFlash reads it)
+    bool flashStopSent = false;                    // +0x56
+    bool flashExtended = false;                    // +0x5c: FlashExtended blocks instead of single bytes
+    int flashBlockSize = 0;                        // +0x60: bytes per FlashExtended telegram
+    bool flashBytePending = false;                 // +0x64: byte of the next block already read
+    uint16_t flashPendingAddress = 0;              // +0x66
+    uint8_t flashPendingData = 0;                  // +0x68
+    uint32_t flashStartTick = 0, flashLastTick = 0; // +0x6c, +0x70
+    int flashCount = 0;                            // +0x74: bytes flashed
     bool suspended = false, connectedBeforeSuspend = false; // +0x7c, +0x7d
     bool ignoreTransmits = false;                  // +0x7f
+    int simulateFlashErrors = 0;                   // +0x80 (THWpostOffice.SimulateErrors)
+    int wdmDeviceChangeToken = 0, wdmReceiveToken = 0; // C++ port: tokens for detaching from the WDM events
+
+    // Hook +0xb0 (TBLactiveFlash 0x41d0554): next byte; finished/error/address/data are var parameters.
+    std::function<void(TObject*, bool&, bool&, uint16_t&, uint8_t&)> OnFlashNextByte;
+    // Hook +0xb8 (TBLactiveFlash 0x41d0930).
+    std::function<void(TObject*, uint8_t)> OnFlashError;
+    // Hook +0xc0 (TBLactiveFlash 0x41d09d8): all bytes flashed; cancel preset to true, false = activate.
+    std::function<void(TObject*, int, bool&)> OnFlashEnd;
+
+    /// <summary>Texts of the flash error codes (table [0x421a8bc] = 0x421a604).</summary>
+    static const char* const FlashErrorNames[8];
 
     uint16_t FFirmSWver = 0;
     uint8_t FVersionByte5 = 0;
@@ -383,8 +454,18 @@ public:
     /// </summary>
     void SetInitialised(bool value);
 
-    /// <summary>Destructor 0x41cb804 ("Destroy BEGIN/END"): close the box, swallow errors.</summary>
-    void Destroy();
+    /// <summary>
+    /// Destructor 0x41cb804 ("Destroy BEGIN/END"): close the box and free the USB proxy, swallow errors
+    /// (the RS232 part of the original does not apply, see the unit comment).
+    /// </summary>
+    void Destroy() override;
+
+    /// <summary>
+    /// VMT +0x2c, 0x41cb9b4 (name not confirmed in the original; MlipcSystem 0x4208540): Randomize, then error
+    /// simulation for flashing: <paramref name="flashFileErrors"/> → TBLactiveFlash +0x1fc,
+    /// <paramref name="flashErrors"/> → TUSBMLproxy +0x80 (0 = off, otherwise Random(n) per step, 0 and 1 simulate an error).
+    /// </summary>
+    void SimulateErrors(int flashFileErrors, int flashErrors);
 
 private:
     void prUSBconnectedChange(TObject* sender);
@@ -403,6 +484,71 @@ private:
     uint8_t FOptionsProgramming = 0;
     uint8_t FSystemConfiguration = 0;
     bool FSendDebugOnConnect = false;
+};
+
+/// <summary>
+/// Original: unit HWpstOfc, class TBLactiveFlash (method table 0x41cb098, base TMLServerBaseObject) – flashes the
+/// firmware of the box from an Intel HEX file: reads the file line by line and hands the bytes to the USB proxy
+/// (hooks +0xb0/+0xb8/+0xc0 of TUSBMLproxy). Created by the USB proxy (field +0x1c).
+/// Event and method names not confirmed in the original, except where a debug text names them.
+/// </summary>
+class MLSRV_CPP_API TBLactiveFlash final : public TMLServerBaseObject
+{
+    friend class TUSBMLproxy;
+    friend class THWpostOffice;
+
+    /// <summary>VMT +0x1c, 0x41d0068 ("CreateInit BEGIN/END").</summary>
+    explicit TBLactiveFlash(TUSBMLproxy* usbProxy);
+
+public:
+    /// <summary>Event +0x200: progress text (sender, text).</summary>
+    TEvent<TObject*, const std::string&> OnMessage;
+
+    /// <summary>Event +0x208: flash error (sender, code; texts TUSBMLproxy table 0x421a604).</summary>
+    TEvent<TObject*, uint8_t> OnError;
+
+    /// <summary>
+    /// Hook +0x210: all data flashed (sender, number of bytes). The original passes a var parameter preset to 1;
+    /// the result is its new value: true = cancel, false = activate the new program in the box (STP/Flash).
+    /// Without a receiver the flash counts as cancelled.
+    /// </summary>
+    const std::function<bool(TObject*, int)>& OnFlashEnd() const { return FOnFlashEnd; }
+    void OnFlashEnd(std::function<bool(TObject*, int)> value) { FOnFlashEnd = std::move(value); }
+
+    /// <summary>Destructor 0x41d0180 ("Destroy").</summary>
+    void Destroy() override;
+
+    /// <summary>
+    /// VMT +0x20, 0x41d0d3c ("FlashHex"): flash the Intel HEX file <paramref name="fileName"/>; the addresses of the
+    /// file are moved by <paramref name="baseAddress"/>. <paramref name="extended"/>: FlashExtended blocks of 20 bytes
+    /// instead of single bytes.
+    /// </summary>
+    void FlashHex(const std::string& fileName, uint16_t baseAddress, bool extended);
+
+    /// <summary>VMT +0x24, 0x41d0f0c: cancel a running flash (without STP/Flash).</summary>
+    void FlashCancel();
+
+private:
+    void DebugOut(const std::string& text);
+    void Error(uint8_t code);
+    void DoFlashEnd(int count, bool& cancel);
+    void ParseLine(bool& formatError, bool& checksumError);
+    void GetNextByte(TObject* sender, bool& finished, bool& error, uint16_t& address, uint8_t& data);
+    void prFlashError(TObject* sender, uint8_t code);
+    void prFlashEnd(TObject* sender, int count, bool& cancel);
+    static std::string GetFileVersion(const std::string& fileName);
+    void CloseFile();
+
+    TUSBMLproxy* usbProxy;                  // +0x218
+    std::string fileName;                   // +0x18
+    uint16_t baseAddress = 0;               // +0x1c: added to the record address
+    std::ifstream file;                     // +0x20 TextFile (closed = fmClosed)
+    std::string line;                       // +0x1ec
+    int lineNo = 0;                         // +0x1f0
+    int recordAddress = 0;                  // +0x1f4
+    int recordCount = 0;                    // +0x1f8
+    int simulateFileErrors = 0;             // +0x1fc (THWpostOffice.SimulateErrors)
+    std::function<bool(TObject*, int)> FOnFlashEnd;
 };
 
 /// <summary>

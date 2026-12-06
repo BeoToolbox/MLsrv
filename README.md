@@ -16,18 +16,18 @@ In the original, the Masterlink logic is compiled into `BeoIpcML.exe`. Here it i
 |---|---|
 | [BeoControl](https://github.com/BeoToolbox/BeoControl) (`Pc2Adapter`) | PC2 device in BeoControl (TUI, Blazor, MAUI) |
 | BeoPort (`BeoIpcML.exe` rebuild) | Runs the original B&O BeoPlayer software with the box |
-| `BeoPort.Cli` (this repository) | Controls the box from a terminal on any platform |
+| `BeoPort.Cli` / `beoport-cli` (this repository) | Controls the box from a terminal on any platform |
 
 ## The libraries
 
-There are two libraries, and each comes in three forms. All forms have the same classes and methods.
+There are two libraries, and each comes in two forms. Both forms have the same classes and methods.
 
-| | .NET | Native, from C# (Native AOT) | Native, C++ |
-|---|---|---|---|
-| **Low level** | `MLsrv.dll` | `MLsrv.Native` (`mlsrv.h`) | `mlsrv` (`mlsrv.h`) |
-| **High level** | `MLsrvControl.dll` | – | `mlsrvcontrol` (`mlsrvcontrol.h`) |
+| | .NET (C#) | Native (C++) |
+|---|---|---|
+| **Low level** | `MLsrv.Net.dll` | `mlsrv` (`mlsrv.h`) |
+| **High level** | `MLsrvControl.Net.dll` | `mlsrvcontrol` (`mlsrvcontrol.h`) |
 
-`mlsrv.h` is the same header for both native forms.
+The .NET assemblies end in `.Net` so that they cannot be mistaken for the native `mlsrv.dll`; Windows and macOS do not tell `MLsrv.dll` and `mlsrv.dll` apart. The namespaces stay `MLsrv` and `MLsrvControl`.
 
 ### Why two libraries: MLsrv and MLsrvControl
 
@@ -39,11 +39,11 @@ Use MLsrvControl for an application. Use MLsrv directly when you need something 
 
 ### Why .NET and native
 
-The **.NET** libraries are the source: MLsrv is written in C#, and .NET programs (BeoControl, BeoPort) reference them directly. They need the .NET runtime.
+The **.NET** libraries are for .NET programs such as BeoControl, which reference them directly. They need the .NET runtime.
 
-The **native** builds are ordinary shared libraries with a C header: the C# code compiled ahead of time (Native AOT, `MLsrv.Native.dll`, `libMLsrv.Native.so`, `.dylib`), or the C++20 port in `cpp` (`mlsrv` and `mlsrvcontrol`). They need no .NET runtime on the target, and every language that can call C can use them: C, C++, Rust, Python, Go and others. A C library has no classes, so the classes appear as opaque handles and each function takes its handle as the first argument.
+The **native** libraries are the C++20 port in `cpp` (`mlsrv` and `mlsrvcontrol`): ordinary shared libraries with a C header. They need no .NET runtime on the target, and every language that can call C can use them: C, C++, Rust, Python, Go and others. A C library has no classes, so the classes appear as opaque handles and each function takes its handle as the first argument.
 
-`BeoPort.Cli` also exists in both forms: run it with .NET from the source, or download the native build and run it without .NET.
+The command-line tool also exists in both forms: `BeoPort.Cli` (C#) runs with .NET from the source; `beoport-cli` (C++) is downloaded and runs without .NET.
 
 ### High-level functions (`TMLserverControl`)
 
@@ -61,7 +61,11 @@ The **native** builds are ordinary shared libraries with a C header: the C# code
 | `SetLoudness(on)`, `Mute()` | Loudness, speaker mute | `LoudnessChange`, `SetSpeakerMuteNotify` |
 | `SaveDefaults()` | Store the sound values as start values | `BOaudio.SaveDefaults()` |
 
-Properties: `Connected`, `ActiveSource`, `Position`, `Volume`, `Bass`, `Treble`, `Balance`, `Loudness`, `Muted`, `LocalSelected`, `Admin`, `InvokeRequired`. Events: `ConnectedChanged`, `SourceChanged`, `SoundChanged`, `Warning`, `Telegram`, `ThreadException`. `Post(action)` runs an action in the box thread.
+Properties: `Connected`, `ActiveSource`, `Position`, `Volume`, `Bass`, `Treble`, `Balance`, `Loudness`, `Muted`, `LocalSelected`, `Admin`, `InvokeRequired`. Events: `ConnectedChanged`, `SourceChanged`, `SoundChanged`, `Warning`, `ThreadException`. `Post(action)` runs an action in the box thread.
+
+There is no telegram event, as in the original: with `Debug` on, `TUSBMLproxy` writes every telegram as an `OnDebug` line `TX: … [Raw …]` or `RX: … [Raw …]` (BeoPort.Cli parses these lines).
+
+Flashing the box (`TUSBMLproxy.Flash`, class `TBLactiveFlash`: `FlashHex`, `FlashCancel`, `OnFlashEnd`, `OnMessage`, `OnError`) is rebuilt from the original; it is reached through `Admin`.
 
 The C interface `mlsrvcontrol.h` (C++ build) has the same functions as `mlsrvcontrol_<Method>`.
 
@@ -84,7 +88,7 @@ Not covered by MLsrvControl: SystemConfiguration 5 and 7, where the original sen
 
 ### Low-level C interface (`mlsrv.h`)
 
-`mlsrv.h` has one function per public member of the public MLsrv classes, about 630, named `mlsrv_<Class>_<Member>` (`mlsrv_TMLgenericDevice_Activate`, `mlsrv_TMLgenericDevice_SendNumber`, …); properties as `_get_`/`_set_`, events as callback setters. MLsrv has no thread of its own: every call runs in the caller's thread, and the host drives MLsrv with `mlsrv_TTimer_ProcessTimers`, `mlsrv_TTimer_get_NextDue` and `mlsrv_TUSBMLproxy_Poll`. `mlsrvcontrol` does that for you; the header comment of `mlsrv.h` has the details.
+`mlsrv.h` has one function per public member of the public MLsrv classes, about 710, named `mlsrv_<Class>_<Member>` (`mlsrv_TMLgenericDevice_Activate`, `mlsrv_TMLgenericDevice_SendNumber`, …); properties as `_get_`/`_set_`, events as callback setters, `_Create`/`_Destroy` for every public constructor that exists in the original (plus `TMLserverSettings` and `TTimer`). The public enums and constants are there as `mlsrv_<Enum>_<Member>` and `mlsrv_<Class>_<Name>`. No exception leaves a function: a call that fails returns 0, NULL or -1 and `mlsrv_LastError` (`mlsrvcontrol_LastError`) gives the message. MLsrv has no thread of its own: every call runs in the caller's thread, and the host drives MLsrv with `mlsrv_TTimer_ProcessTimers`, `mlsrv_TTimer_get_NextDue` and `mlsrv_TUSBMLproxy_Poll`. `mlsrvcontrol` does that for you; the header comment of `mlsrv.h` has the details.
 
 ```c
 #include "mlsrvcontrol.h"
@@ -107,16 +111,12 @@ mlsrv_TMLserverSettings_Destroy(settings);
 docs/        Protocol notes from the analysis of the original (German)
 testdata/    Recorded telegrams
 dotnet/
-  MLsrv.slnx
+  MLsrv.Net.slnx
   src/MLsrv/            low-level library, the 1:1 rebuild (net11.0)
   src/MLsrvControl/     high-level library on top of MLsrv
   test/MLsrv.Tests/     unit tests
   tools/BeoPort.Cli/    command-line tool
-cpp/                    C++20 port: mlsrv and mlsrvcontrol with C interfaces, BeoPort.Cli, tests (CMake)
-dotnetnative/
-  BeoPort.Cli/          Native AOT build of the command-line tool (links the source from dotnet/)
-  MLsrv.Native/         Native AOT shared library with the C interface mlsrv.h
-  out/<rid>/            build output, not checked in
+cpp/                    C++20 port: mlsrv and mlsrvcontrol with C interfaces, beoport-cli, tests (CMake)
 linux/                  USB setup for Linux: udev rule, install script, readme
 ```
 
@@ -125,8 +125,8 @@ linux/                  USB setup for Linux: udev rule, install script, readme
 You need the .NET 11 SDK.
 
 ```bash
-dotnet build dotnet/MLsrv.slnx
-dotnet test  dotnet/MLsrv.slnx
+dotnet build dotnet/MLsrv.Net.slnx
+dotnet test  dotnet/MLsrv.Net.slnx
 ```
 
 C++ port (CMake 3.20, a C++20 compiler; libusb-1.0 with pkg-config outside Windows):
@@ -169,7 +169,7 @@ Then unplug the box and plug it in again. Without the rule, only root can open t
 
 `BeoPort.Cli` controls the box through MLsrvControl; the development commands (`/send`, `/poke`, `/ir`) go directly to MLsrv. It needs no B&O software.
 
-**Download (no .NET needed):** every [release](https://github.com/BeoToolbox/MLsrv/releases) has a native build for each platform: `BeoPort.Cli-win-x64.zip`, `-win-arm64`, `-linux-x64`, `-linux-arm64`, `-osx-arm64`, and next to each the C libraries as `MLsrv.Native-<platform>.zip` and `MLsrv.Cpp-<platform>.zip`. Unpack it and run `BeoPort.Cli`. On Linux, run the included `install-usb.sh` once (see above).
+**Download (no .NET needed):** every [release](https://github.com/BeoToolbox/MLsrv/releases) has the C++ build for each platform: `MLsrv.Cpp-win-x64.zip`, `-win-arm64`, `-linux-x64`, `-linux-arm64`, `-osx-arm64`, with `beoport-cli` and the C libraries. Unpack it and run `beoport-cli`. On Linux, run the included `install-usb.sh` once (see above).
 
 **From source (.NET 11 SDK):**
 
@@ -177,13 +177,14 @@ Then unplug the box and plug it in again. Without the rule, only root can open t
 dotnet run --project dotnet/tools/BeoPort.Cli
 ```
 
-**Native build yourself** (also needs the platform's C++ tools: Visual Studio "Desktop development with C++" on Windows, `clang` and `zlib1g-dev` on Linux):
+**C++ build yourself** (CMake and Ninja; Visual Studio "Desktop development with C++" on Windows, `libusb-1.0-0-dev` on Linux, `brew install libusb` on macOS):
 
 ```bash
-dotnet publish dotnetnative/BeoPort.Cli -c Release -r win-arm64 -o dotnetnative/out/win-arm64
+cmake -S cpp -B cpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build cpp/build
 ```
 
-The native builds come from the GitHub Action `.github/workflows/native-release.yml`. It runs when a tag `v*` is pushed, and it attaches the zips to the release.
+The release builds come from the GitHub Action `.github/workflows/native-release.yml`. It runs when a tag `v*` is pushed, and it attaches the zips to the release.
 
 Started without arguments, it is interactive: the log is at the top and the input line at the bottom. `/help` lists the commands. With arguments, it runs each argument as a command in order and then exits:
 
@@ -211,11 +212,11 @@ Settings are stored in `beoport.config.json` under `Bang & Olufsen/BeoPort` in t
 
 ## Using MLsrv in your project
 
-- **.NET, with source code:** put this repository next to yours and use a `ProjectReference` to `dotnet/src/MLsrvControl/MLsrvControl.csproj` (high level; it brings MLsrv with it) or to `dotnet/src/MLsrv/MLsrv.csproj` (low level only).
-- **.NET, without source code:** reference the built `MLsrvControl.dll` and `MLsrv.dll`. Also add `PackageReference LibUsbDotNet` (same version as in `MLsrv.csproj`), because a loose DLL does not bring its dependencies.
-- **Any other language:** take `MLsrv.Cpp-<platform>.zip` (`mlsrv` and `mlsrvcontrol` with `mlsrv.h` and `mlsrvcontrol.h`) or `MLsrv.Native-<platform>.zip` (`MLsrv.Native` with `mlsrv.h`) from a release.
+- **.NET, with source code:** put this repository next to yours and use a `ProjectReference` to `dotnet/src/MLsrvControl/MLsrvControl.Net.csproj` (high level; it brings MLsrv with it) or to `dotnet/src/MLsrv/MLsrv.Net.csproj` (low level only).
+- **.NET, without source code:** reference the built `MLsrvControl.Net.dll` and `MLsrv.Net.dll`. Also add `PackageReference LibUsbDotNet` (same version as in `MLsrv.Net.csproj`), because a loose DLL does not bring its dependencies.
+- **Any other language:** take `MLsrv.Cpp-<platform>.zip` (`mlsrv` and `mlsrvcontrol` with `mlsrv.h` and `mlsrvcontrol.h`) from a release.
 
-BeoControl and BeoPort do both .NET ways: they use the source when the sibling folder exists, and otherwise the DLLs they have checked in under `libs/MLsrv`. As an example of a complete integration, see `Adapters/Pc2Adapter/Pc2Device.cs` in BeoControl.
+BeoControl does both .NET ways: they use the source when the sibling folder exists, and otherwise the DLLs they have checked in under `libs/MLsrv`. As an example of a complete integration, see `Adapters/Pc2Adapter/Pc2Device.cs` in BeoControl.
 
 ## Disclaimer
 

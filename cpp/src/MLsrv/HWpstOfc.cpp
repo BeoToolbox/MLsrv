@@ -5,9 +5,18 @@
 #include "UsbDevice.h"
 
 #include <algorithm>
+#include <cctype>
 #include <exception>
+#include <random>
 
 namespace mlsrv {
+
+// Delphi Random(n) (Randomize in THWpostOffice.SimulateErrors): C++ port with one generator for the unit.
+static int DelphiRandom(int n)
+{
+    static std::mt19937 generator{std::random_device{}()};
+    return std::uniform_int_distribution<int>(0, n - 1)(generator);
+}
 
 // ==== THWpostOffice ====
 
@@ -21,7 +30,11 @@ THWpostOffice::THWpostOffice(bool debug, bool debugAll, bool useUsb, bool useGra
     if (DebugAll())
         DWriteLn("CreateInit BEGIN");
     FSendDebugOnConnect = true;
-    (void)useUsb; // GetVersionEx: NT → USB
+    // 0x41cb4a5/0x41cb52e: +0x20 = useUsb, but GetVersionEx with dwPlatformId = VER_PLATFORM_WIN32_NT (2, 0x41cb533)
+    // sets it to 1. Only with +0x20 = 0 (Windows 9x) the original takes the RS232 branch 0x41cb60d (TRS232MLproxy.Create
+    // 0x41c90cc with the handlers 0x41cb95c, 0x41cb9dc "RS232 ML Error 0x" and 0x41cbaac receive); on NT it jumps over
+    // it (0x41cb608). The rebuild runs only on NT-type systems (or Linux/macOS, without the VXD as well): always USB.
+    (void)useUsb;
     FUseUSB = true;
     FUseGrayBox = useGrayBox;
     FLastLegalAdr = lastLegalAdr;
@@ -126,12 +139,24 @@ void THWpostOffice::Destroy()
     try
     {
         FUSBproxy->SetConnected(false);
+        FUSBproxy->Destroy();
     }
     catch (...)
     {
     }
+    TMLServerBaseObject::Destroy();
     if (DebugAll())
         DWriteLn("Destroy END");
+}
+
+void THWpostOffice::SimulateErrors(int flashFileErrors, int flashErrors)
+{
+    // Randomize: the generator of DelphiRandom is seeded already.
+    if (FUSBproxy)
+    {
+        FUSBproxy->simulateFlashErrors = flashErrors;
+        FUSBproxy->FFlash->simulateFileErrors = flashFileErrors;
+    }
 }
 
 // 0x41cbca4 "prUSBconnectedChange".
@@ -369,12 +394,17 @@ TUSBMLproxy::TUSBMLproxy(THWpostOffice* postOffice, bool debug, bool debugAll, u
         throw ArgumentException("TUSBMLproxy: PostOffice is nil");
     FTGinterByteTimeout = 600;
     FFlashResultTimeout = 500;
+    flashBlockSize = 0x14;
     FWDM = std::make_unique<TMLServerWDM>();
     FWDM->SetDebug(debug);
     FWDM->SetDebugAll(debugAll);
     FWDM->OnDebug += [this](TObject* sender, const std::string& text) { ForwardDebug(sender, text); };
-    FWDM->OnDeviceChange += [this](TObject* sender) { prDeviceChange(sender); };
-    FWDM->OnReceive += [this](TObject* sender, const std::vector<uint8_t>& data) { prReceiveFromWDM(sender, data); };
+    wdmDeviceChangeToken = FWDM->OnDeviceChange += [this](TObject* sender) { prDeviceChange(sender); };
+    wdmReceiveToken = FWDM->OnReceive += [this](TObject* sender, const std::vector<uint8_t>& data) { prReceiveFromWDM(sender, data); };
+    FFlash = std::unique_ptr<TBLactiveFlash>(new TBLactiveFlash(this));
+    FFlash->SetDebug(Debug());
+    FFlash->SetDebug(DebugAll()); // as in the original (0x41cd198): SetDebug a second time, not SetDebugAll
+    FFlash->OnDebug += [this](TObject* sender, const std::string& text) { ForwardDebug(sender, text); };
     startDelayTimer.Interval(delayInitialise);
     startDelayTimer.Enabled(false);
     startDelayTimer.OnTimer([this] { tmrStartDelay(); });
@@ -384,6 +414,9 @@ TUSBMLproxy::TUSBMLproxy(THWpostOffice* postOffice, bool debug, bool debugAll, u
     txBufFreeTimer.Interval(6000);
     txBufFreeTimer.Enabled(false);
     txBufFreeTimer.OnTimer([this] { tmrTxBufFree(); });
+    flashTimer.Enabled(false);
+    flashTimer.Interval(1000);
+    flashTimer.OnTimer([this] { tmrFlash(); });
     unsuspendTimer.Interval(2000);
     unsuspendTimer.Enabled(false);
     unsuspendTimer.OnTimer([this] { tmrInfUnsuspend(); });
@@ -400,6 +433,8 @@ void TUSBMLproxy::SetDebug(bool value)
     TMLServerBaseObject::SetDebug(value);
     if (FWDM)
         FWDM->SetDebug(value);
+    if (FFlash)
+        FFlash->SetDebug(value);
 }
 
 void TUSBMLproxy::SetDebugAll(bool value)
@@ -407,6 +442,28 @@ void TUSBMLproxy::SetDebugAll(bool value)
     TMLServerBaseObject::SetDebugAll(value);
     if (FWDM)
         FWDM->SetDebugAll(value);
+    if (FFlash)
+        FFlash->SetDebugAll(value);
+}
+
+void TUSBMLproxy::Destroy()
+{
+    if (DebugAll())
+        DWriteLn("Destroy BEGIN");
+    FFlash->Destroy();
+    flashTimer.Enabled(false);
+    txBufFreeTimer.Enabled(false);
+    initTimeoutTimer.Enabled(false);
+    startDelayTimer.Enabled(false);
+    unsuspendTimer.Enabled(false);
+    FWDM->OnReceive -= wdmReceiveToken;
+    FWDM->OnDeviceChange -= wdmDeviceChangeToken;
+    FWDM->Destroy();
+    txQueue.clear();
+    rxBuffer.clear();
+    if (DebugAll())
+        DWriteLn("Destroy END");
+    TMLServerBaseObject::Destroy();
 }
 
 std::vector<uint8_t> TUSBMLproxy::Frame(uint8_t serviceObject, const std::vector<uint8_t>& data)
@@ -489,6 +546,7 @@ void TUSBMLproxy::SetInitialised(bool value)
         initTimeoutTimer.Enabled(false);
         txQueue.clear();
         txBufFreeTimer.Enabled(false);
+        flashTimer.Enabled(false);
         flashActive = false;
         flashStopSent = false;
     }
@@ -604,6 +662,8 @@ void TUSBMLproxy::prDeviceChange(TObject*)
             DWriteLn("prDeviceChange: Premature flashing end");
         flashActive = false;
         flashStopSent = false;
+        flashTimer.Enabled(false);
+        FlashError(4);
     }
     if (suspended)
     {
@@ -706,7 +766,6 @@ void TUSBMLproxy::prReceiveFromWDM(TObject*, const std::vector<uint8_t>& data)
 void TUSBMLproxy::ReceiveTelegram(const std::vector<uint8_t>& t)
 {
     const auto n = t.size();
-    Telegram("RX", t);
     DWriteLn("RX: " + FormatTelegram(t));
     if (n < 5)
     {
@@ -772,7 +831,7 @@ void TUSBMLproxy::ReceiveTelegram(const std::vector<uint8_t>& t)
         ReceiveVersions(t);
         break;
     case UsbObject::Flash:
-        ReceiveFlash();
+        ReceiveFlash(t);
         break;
     default:
     {
@@ -908,19 +967,273 @@ std::optional<std::vector<uint8_t>> TUSBMLproxy::OptionData(int systemConfigurat
     }
 }
 
-// 0x41ce2bc, branch without flashing in progress (TBLactiveFlash is not rebuilt, +0x55 stays off).
-void TUSBMLproxy::ReceiveFlash()
+const char* const TUSBMLproxy::FlashErrorNames[8] = {"None", "Byte Flash Error", "Illegal Flash Error",
+    "Byte Flash Timeout", "USB Device disconnected", "Required event handler not defined", "Syntax Error in HEX file",
+    "Checksum Error in Hex file"};
+
+// 0x41ce2bc (name not confirmed in the original): answer of the box to STR/WR Flash (byte 3: 0 OK, 1 byte
+// flash error), during flashing send the next byte (Flash) or block (FlashExtended).
+void TUSBMLproxy::ReceiveFlash(const std::vector<uint8_t>& t)
 {
+    // End of the data (same code in both branches of the original): error → stop without STP/Flash; otherwise
+    // ask the receiver of +0xc0 (preset: cancel), cancel → without STP/Flash, activate → STP/Flash.
+    const auto flashEnd = [this](bool error)
+    {
+        if (error)
+            FlashStop(false);
+        else if (OnFlashEnd)
+        {
+            bool cancel = true;
+            DoOnFlashEnd(flashCount, cancel);
+            FlashStop(!cancel);
+        }
+        else
+            FlashStop(false);
+    };
+
+    auto result = t[3];
     if (flashActive)
-        return;
+    {
+        flashTimer.Enabled(false);
+        if (simulateFlashErrors > 0)
+        {
+            switch (DelphiRandom(simulateFlashErrors))
+            {
+            case 0:
+                DWriteLn("** SIMULATING FLASH ERROR (#0)");
+                result = 1;
+                break;
+            case 1:
+                DWriteLn("** SIMULATING FLASH ERROR (#1)");
+                result = 2;
+                break;
+            default:
+                break;
+            }
+        }
+        switch (result)
+        {
+        case 0:
+            if (!OnFlashNextByte)
+            {
+                postOffice->Warning(this, 0x25, "OnFlashNextByte is not defined");
+                flashActive = false;
+                FlashError(5);
+            }
+            else if (flashExtended)
+            {
+                std::vector<uint8_t> buffer(static_cast<size_t>(flashBlockSize) + 2);
+                bool finished = false;
+                bool error = false;
+                uint16_t address = 0;
+                uint8_t data = 0;
+                if (flashBytePending)
+                {
+                    address = flashPendingAddress;
+                    data = flashPendingData;
+                    finished = false;
+                }
+                else
+                {
+                    finished = true;
+                    OnFlashNextByte(this, finished, error, address, data);
+                }
+                if (!finished)
+                {
+                    flashBytePending = false;
+                    auto last = address;
+                    int n = 1;
+                    buffer[0] = static_cast<uint8_t>(address >> 8);
+                    buffer[1] = static_cast<uint8_t>(address);
+                    buffer[2] = data;
+                    while (!finished && flashBlockSize > n)
+                    {
+                        finished = true;
+                        error = false;
+                        OnFlashNextByte(this, finished, error, address, data);
+                        if (!finished && address == last + 1)
+                        {
+                            buffer[n + 2] = data;
+                            n++;
+                            last = address;
+                        }
+                        else if (!finished)
+                        {
+                            finished = true;
+                            flashBytePending = true;
+                            flashPendingAddress = address;
+                            flashPendingData = data;
+                        }
+                    }
+                    if (finished && error)
+                        FlashStop(false);
+                    else
+                    {
+                        Transmit(UsbService::Wr, UsbObject::FlashExtended, std::vector<uint8_t>(buffer.begin(), buffer.begin() + n + 2));
+                        flashCount += n;
+                        flashTimer.Interval(FFlashResultTimeout);
+                        flashTimer.Enabled(true);
+                    }
+                }
+                else
+                    flashEnd(error);
+            }
+            else
+            {
+                bool finished = true;
+                bool error = false;
+                uint16_t address = 0;
+                uint8_t data = 0;
+                OnFlashNextByte(this, finished, error, address, data);
+                if (finished)
+                    flashEnd(error);
+                else
+                {
+                    Transmit(UsbService::Wr, UsbObject::Flash, {static_cast<uint8_t>(address >> 8), static_cast<uint8_t>(address), data});
+                    flashCount++;
+                    flashTimer.Interval(FFlashResultTimeout);
+                    flashTimer.Enabled(true);
+                }
+            }
+            break;
+        case 1:
+            flashActive = false;
+            if (OnFlashError)
+                FlashError(1);
+            else
+                postOffice->Warning(this, 0x25, "OnFlashError is not defined");
+            break;
+        default:
+            postOffice->Warning(this, 0x1d, "Bad Flash-Object value: " + IntToHex(result, 2));
+            flashActive = false;
+            FlashError(2);
+            break;
+        }
+    }
+    else if (flashStopSent)
+    {
+        if (DebugAll())
+            DWriteLn("Ignoring all transmits from now on");
+        ignoreTransmits = true;
+        FlashStopAck();
+    }
+    else if (TickCount() - flashLastTick > 500)
+        postOffice->Warning(this, 0x1d, "Unexpected Flash Object received");
+}
+
+// VMT +0x2c, 0x41cfafc ("FlashStart BEGIN/END"): STR/Flash to the box, then the box asks for the bytes
+// (ReceiveFlash); 11 s for the first answer. Called by TBLactiveFlash::FlashHex.
+void TUSBMLproxy::FlashStart(bool extended)
+{
+    if (DebugAll())
+        DWriteLn("FlashStart BEGIN");
+    if (!OnFlashNextByte || !OnFlashError)
+        throw InvalidOperationException("FlashStart: OnFlashNextByte and OnFlashError have not been assigned");
+    if (!flashActive)
+    {
+        flashActive = true;
+        flashStopSent = false;
+        flashBytePending = false;
+        flashExtended = extended;
+        flashCount = 0;
+        try
+        {
+            if (Debug())
+                DWriteLn("FLASH: START");
+            Transmit(UsbService::Str, UsbObject::Flash);
+            flashTimer.Interval(11000);
+            flashTimer.Enabled(true);
+            flashStartTick = TickCount();
+            flashLastTick = flashStartTick;
+        }
+        catch (...)
+        {
+            flashActive = false;
+            flashTimer.Enabled(false);
+            throw;
+        }
+    }
+    else
+        postOffice->Warning(this, 0x25, "FlashStart: Flashing is already active");
+    if (DebugAll())
+        DWriteLn("FlashStart END");
+}
+
+// VMT +0x30, 0x41cfd0c ("FlashStop BEGIN/END"): end flashing; with sendStop STP/Flash to the box (activates the
+// new program) and wait 100 ms for the acknowledgement.
+void TUSBMLproxy::FlashStop(bool sendStop)
+{
+    if (DebugAll())
+        DWriteLn("FlashStop BEGIN");
+    flashTimer.Enabled(false);
+    if (flashActive)
+    {
+        if (Debug())
+            DWriteLn("FLASH: STOP");
+        // try/finally of the original
+        struct Finally
+        {
+            TUSBMLproxy* self;
+            ~Finally()
+            {
+                self->flashActive = false;
+                self->flashLastTick = TickCount();
+            }
+        } finally{this};
+        if (sendStop)
+        {
+            Transmit(UsbService::Stp, UsbObject::Flash);
+            flashTimer.Interval(100);
+            flashTimer.Enabled(true);
+            flashStopSent = true;
+        }
+    }
+    else
+        postOffice->Warning(this, 0x25, "FlashStop: Flashing is not active");
+    if (DebugAll())
+        DWriteLn("FlashStop END");
+}
+
+// VMT +0x10, 0x41cfe6c: "ERROR: " + text, then hook +0xb8.
+void TUSBMLproxy::FlashError(uint8_t code)
+{
+    DWriteLn(std::string("ERROR: ") + FlashErrorNames[code]);
+    if (OnFlashError)
+        OnFlashError(this, code);
+}
+
+// VMT +0x14, 0x41cfef8.
+void TUSBMLproxy::DoOnFlashEnd(int count, bool& cancel)
+{
+    if (DebugAll())
+        DWriteLn("DoOnFlashEnd");
+    if (OnFlashEnd)
+        OnFlashEnd(this, count, cancel);
+}
+
+// VMT +0x18, 0x41cff4c.
+void TUSBMLproxy::FlashStopAck()
+{
+    flashTimer.Enabled(false);
+    flashStopSent = false;
+    OnFlashStopAck(this);
+}
+
+// 0x41cff88: no answer of the box in time.
+void TUSBMLproxy::tmrFlash()
+{
+    flashTimer.Enabled(false);
+    flashActive = false;
     if (flashStopSent)
     {
-        DWriteLn("Ignoring all transmits from now on");
-        ignoreTransmits = true;
-        flashStopSent = false;
+        postOffice->Warning(this, 0x25, "FlashStop ACK not received. Simulating it instead.");
+        FlashStopAck();
     }
-    else if (TickCount() - 0 > 500) // +0x70 (last flash tick) stays 0 without flashing
-        postOffice->Warning(this, 0x1d, "Unexpected Flash Object received");
+    else
+    {
+        postOffice->Warning(this, 0x25, "Flash byte Write response TIMEOUT");
+        FlashError(3);
+    }
 }
 
 // 0x41cfa48 (name not confirmed in the original): send the next WR/ML when the box is free.
@@ -952,7 +1265,6 @@ void TUSBMLproxy::WritePipe(const std::vector<uint8_t>& frame)
     DWriteLn("TX: " + FormatTelegram(frame));
     try
     {
-        Telegram("TX", frame);
         if (FWDM->Write(frame) == 0)
             DWriteLn("X-TRA USB-TX: OK");
         else
@@ -993,11 +1305,342 @@ std::string TUSBMLproxy::Hex(const std::vector<uint8_t>& bytes)
     return HexJoin(bytes);
 }
 
+// ==== TBLactiveFlash ====
+
+// RTL: Copy and Delete with 1-based index, StrToIntDef with "$" for hex, Trim.
+static std::string Copy(const std::string& s, int index, int count)
+{
+    if (index < 1)
+        index = 1;
+    if (index > static_cast<int>(s.size()) || count <= 0)
+        return "";
+    return s.substr(static_cast<size_t>(index - 1), static_cast<size_t>(count));
+}
+
+static std::string Delete(const std::string& s, int index, int count)
+{
+    if (index < 1 || index > static_cast<int>(s.size()) || count <= 0)
+        return s;
+    auto result = s;
+    result.erase(static_cast<size_t>(index - 1), static_cast<size_t>(count));
+    return result;
+}
+
+static int StrToIntDef(const std::string& s, int def)
+{
+    const bool hex = !s.empty() && s[0] == '$';
+    const auto digits = hex ? s.substr(1) : s;
+    if (digits.empty())
+        return def;
+    size_t i = 0;
+    bool negative = false;
+    if (!hex && (digits[0] == '-' || digits[0] == '+'))
+    {
+        negative = digits[0] == '-';
+        i = 1;
+        if (digits.size() == 1)
+            return def;
+    }
+    int64_t value = 0;
+    for (; i < digits.size(); i++)
+    {
+        const auto c = static_cast<unsigned char>(digits[i]);
+        int digit;
+        if (std::isdigit(c))
+            digit = c - '0';
+        else if (hex && std::isxdigit(c))
+            digit = std::toupper(c) - 'A' + 10;
+        else
+            return def;
+        value = value * (hex ? 16 : 10) + digit;
+        if (value > 0xFFFFFFFFLL)
+            return def;
+    }
+    return static_cast<int>(negative ? -value : value);
+}
+
+static std::string Trim(const std::string& s)
+{
+    size_t a = 0, b = s.size();
+    while (a < b && static_cast<unsigned char>(s[a]) <= ' ')
+        a++;
+    while (b > a && static_cast<unsigned char>(s[b - 1]) <= ' ')
+        b--;
+    return s.substr(a, b - a);
+}
+
+static std::string PadLeft2(int value)
+{
+    auto text = std::to_string(value);
+    return text.size() < 2 ? std::string(2 - text.size(), ' ') + text : text;
+}
+
+TBLactiveFlash::TBLactiveFlash(TUSBMLproxy* usbProxy)
+    : usbProxy(usbProxy)
+{
+    Name("BLactiveFlash_");
+    if (DebugAll())
+        DWriteLn("CreateInit BEGIN");
+    if (usbProxy == nullptr)
+        throw InvalidOperationException("CreateInit: USBMLproxy is nil");
+    usbProxy->OnFlashEnd = [this](TObject* sender, int count, bool& cancel) { prFlashEnd(sender, count, cancel); };
+    if (DebugAll())
+        DWriteLn("CreateInit END");
+}
+
+void TBLactiveFlash::Destroy()
+{
+    if (DebugAll())
+        DWriteLn("Destroy");
+    TMLServerBaseObject::Destroy();
+}
+
+void TBLactiveFlash::FlashHex(const std::string& fileName, uint16_t baseAddress, bool extended)
+{
+    if (!usbProxy->flashActive)
+    {
+        if (std::ifstream(fileName).good())
+        {
+            if (DebugAll())
+                DWriteLn("FlashHex(): Version=" + GetFileVersion(fileName) + ", File=" + fileName);
+            this->fileName = fileName;
+            this->baseAddress = baseAddress;
+            line.clear();
+            lineNo = 0;
+            CloseFile();
+            file.clear();
+            file.open(fileName, std::ios::binary);
+            usbProxy->OnFlashNextByte = [this](TObject* sender, bool& finished, bool& error, uint16_t& address, uint8_t& data)
+            { GetNextByte(sender, finished, error, address, data); };
+            usbProxy->OnFlashError = [this](TObject* sender, uint8_t code) { prFlashError(sender, code); };
+            usbProxy->FlashStart(extended);
+        }
+        else
+            usbProxy->postOffice->Warning(this, 0x25, "FlashHex: Hex file does not exist");
+    }
+    else
+    {
+        DWriteLn("FlashHex: Flashing is already Active");
+        usbProxy->postOffice->Warning(this, 0x25, "");
+    }
+}
+
+void TBLactiveFlash::FlashCancel()
+{
+    if (usbProxy->flashActive)
+    {
+        usbProxy->FlashStop(false);
+        DebugOut("Flash has been cancelled");
+    }
+}
+
+// VMT +0x10, 0x41d01c8.
+void TBLactiveFlash::DebugOut(const std::string& text)
+{
+    if (DebugAll())
+        DWriteLn(text);
+    OnMessage(this, text);
+}
+
+// VMT +0x14, 0x41d01fc.
+void TBLactiveFlash::Error(uint8_t code)
+{
+    DWriteLn(std::string("ERROR: ") + TUSBMLproxy::FlashErrorNames[code]);
+    OnError(this, code);
+}
+
+// VMT +0x18, 0x41d0288.
+void TBLactiveFlash::DoFlashEnd(int count, bool& cancel)
+{
+    if (FOnFlashEnd)
+        cancel = FOnFlashEnd(this, count);
+}
+
+// 0x41d02a8: check the Intel HEX record in line (":" count address type data checksum); afterwards line holds
+// only the data hex. Fields +0x1f8 count, +0x1f4 address.
+void TBLactiveFlash::ParseLine(bool& formatError, bool& checksumError)
+{
+    formatError = true;
+    checksumError = false;
+    uint8_t sum = 0;
+    if (line.empty() || line[0] != ':')
+        return;
+    line = Delete(line, 1, 1);
+    recordCount = StrToIntDef("$" + Copy(line, 1, 2), -1);
+    if (recordCount < 0)
+        return;
+    sum = static_cast<uint8_t>(sum + recordCount);
+    line = Delete(line, 1, 2);
+    recordAddress = StrToIntDef("$" + Copy(line, 1, 4), -1);
+    if (recordAddress < 0)
+        return;
+    sum = static_cast<uint8_t>(sum + (static_cast<uint16_t>(recordAddress) >> 8));
+    sum = static_cast<uint8_t>(sum + recordAddress);
+    line = Delete(line, 1, 4);
+    const auto type = StrToIntDef(Copy(line, 1, 2), -1); // without "$" as in the original
+    if (static_cast<unsigned>(type) >= 2)
+        return;
+    sum = static_cast<uint8_t>(sum + type);
+    line = Delete(line, 1, 2);
+    if (static_cast<int>(line.size()) != (recordCount + 1) * 2)
+        return;
+    const auto checksum = StrToIntDef("$" + Copy(line, recordCount * 2 + 1, 2), -1);
+    if (checksum < 0)
+        return;
+    sum = static_cast<uint8_t>(sum + checksum);
+    line = Delete(line, static_cast<int>(line.size()), 1);
+    line = Delete(line, static_cast<int>(line.size()), 1);
+    int value = 0;
+    for (int i = 1; i <= recordCount && value >= 0; i++)
+    {
+        value = StrToIntDef("$" + Copy(line, (i - 1) * 2 + 1, 2), -1);
+        sum = static_cast<uint8_t>(sum + value);
+    }
+    if (value < 0)
+        return;
+    formatError = false;
+    if (sum != 0)
+        checksumError = true;
+}
+
+// 0x41d0554 (hook +0xb0 of the USB proxy): next byte of the file; at the end finished, on a bad line error.
+void TBLactiveFlash::GetNextByte(TObject* sender, bool& finished, bool& error, uint16_t& address, uint8_t& data)
+{
+    if (!line.empty())
+    {
+        data = static_cast<uint8_t>(StrToIntDef("$" + Copy(line, 1, 2), 0));
+        line = Delete(line, 1, 2);
+        address = static_cast<uint16_t>(recordAddress + baseAddress);
+        recordAddress++;
+        finished = false;
+        return;
+    }
+    while (file.is_open() && file.peek() != std::char_traits<char>::eof() && line.empty())
+    {
+        std::getline(file, line);
+        lineNo++;
+        line = Trim(line);
+        if (!line.empty() && line[0] != ':')
+            line.clear();
+    }
+    if (!line.empty())
+    {
+        const auto original = line;
+        bool formatError = false, checksumError = false;
+        ParseLine(formatError, checksumError);
+        if (simulateFileErrors > 0)
+        {
+            switch (DelphiRandom(simulateFileErrors))
+            {
+            case 0:
+                DWriteLn("** SIMULATING FLASH FILE ERROR (#0)");
+                formatError = true;
+                break;
+            case 1:
+                DWriteLn("** SIMULATING FLASH FILE ERROR (#1)");
+                checksumError = true;
+                break;
+            default:
+                break;
+            }
+        }
+        if (!formatError && !checksumError)
+        {
+            DebugOut("Line #" + std::to_string(lineNo) + ": Flashing \"" + line + "\"");
+            GetNextByte(sender, finished, error, address, data);
+            return;
+        }
+        const auto text = formatError ? "Syntax Error in HEX file: \"" + original + "\""
+                                      : "Checksum Error in HEX file: \"" + original + "\"";
+        DebugOut(text);
+        usbProxy->postOffice->Warning(this, 0x25, text);
+        CloseFile();
+        finished = true;
+        address = 0;
+        data = 0;
+        error = true;
+        Error(formatError ? 6 : 7);
+    }
+    else
+    {
+        finished = true;
+        address = 0;
+        data = 0;
+        error = false;
+        CloseFile();
+    }
+}
+
+// 0x41d0930 (hook +0xb8 of the USB proxy).
+void TBLactiveFlash::prFlashError(TObject*, uint8_t code)
+{
+    DWriteLn("prFlashError(" + std::to_string(code) + ")");
+    CloseFile();
+    Error(code);
+}
+
+// 0x41d09d8 (hook +0xc0 of the USB proxy): ask the receiver of +0x210 whether to activate the new program.
+void TBLactiveFlash::prFlashEnd(TObject*, int count, bool& cancel)
+{
+    if (DebugAll())
+        DWriteLn("prFlashEnd BEGIN");
+    DebugOut("All data flashed");
+    if (FOnFlashEnd)
+    {
+        cancel = true;
+        DoFlashEnd(count, cancel);
+        DebugOut(cancel ? "Flash has been cancelled" : "Activating new program in USB device");
+    }
+    else
+        DebugOut("Flash has been cancelled");
+    if (DebugAll())
+        DWriteLn("prFlashEnd END");
+}
+
+// 0x41d0b0c: version from the first line "Vmmnn..." of the file: "mm.nn" (Str with width 2), otherwise "00.00 (undefined)".
+std::string TBLactiveFlash::GetFileVersion(const std::string& fileName)
+{
+    std::string result;
+    std::ifstream reader(fileName, std::ios::binary);
+    if (reader.good())
+    {
+        std::string s;
+        while (result.empty() && std::getline(reader, s))
+        {
+            s = Trim(s);
+            if (s.size() >= 5 && std::toupper(static_cast<unsigned char>(s[0])) == 'V')
+                result = PadLeft2(StrToIntDef(Copy(s, 2, 2), 0)) + "." + PadLeft2(StrToIntDef(Copy(s, 4, 2), 0));
+        }
+    }
+    if (result.empty())
+        result = "00.00 (undefined)";
+    return result;
+}
+
+void TBLactiveFlash::CloseFile()
+{
+    if (file.is_open())
+        file.close();
+}
+
 // ==== TMLServerWDM ====
 
-TMLServerWDM::TMLServerWDM() = default;
+TMLServerWDM::TMLServerWDM()
+{
+    Name("MLServerWDM___");
+}
 
 TMLServerWDM::~TMLServerWDM() = default;
+
+void TMLServerWDM::Destroy()
+{
+    if (DebugAll())
+        DWriteLn("Destroy BEGIN");
+    SetConnected(false);
+    if (DebugAll())
+        DWriteLn("Destroy END");
+    TMLServerBaseObject::Destroy();
+}
 
 void TMLServerWDM::SetConnected(bool value)
 {

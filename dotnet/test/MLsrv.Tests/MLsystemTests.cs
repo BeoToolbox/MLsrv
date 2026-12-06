@@ -6,6 +6,15 @@ namespace MLsrv.Tests;
 // Telegrams and sequences of the units MLsystem and MLsrvSSK per the specification (spec-mlsystem.md).
 // The box is simulated with SimulateReceive as the real box answers (capture 2026-12-05); the node address stays 0xFF.
 // Without opened device WritePipe writes "TX FAIL(2): … [Raw XX …]"; the tests read the sent frames from there (OnDebug).
+// The queue of the state stack is an internal field in the original (+0x2c); the tests read it via reflection.
+internal static class StateStackQueue
+{
+    public static List<TStateRecord> Queue(this TMLserverStateStack stack) =>
+        (List<TStateRecord>)typeof(TMLserverStateStack)
+            .GetField("queue", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .GetValue(stack)!;
+}
+
 public class MLsystemTests
 {
     private static string Hex(byte[] bytes) => Convert.ToHexString(bytes);
@@ -67,7 +76,7 @@ public class MLsystemTests
         public Rig(int conf = 3)
         {
             Stack = new TMLserverStateStack(PostOffice);
-            System = new TMLsystem(false, PostOffice, Stack, conf, false, true, 1);
+            System = new TMLsystem(false, PostOffice, Stack, conf, false, true, new TMLserverSettings());
             Box.Capture(PostOffice, sent);
             PostOffice.OnWarning += (_, code, text) => Warnings.Add($"{code}:{text}");
             Box.Initialise(PostOffice);
@@ -181,7 +190,7 @@ public class MLsystemTests
     public void Constructor_RejectsIllegalConfiguration()
     {
         var postOffice = Rig.NewPostOffice();
-        var ex = Assert.Throws<ArgumentException>(() => new TMLsystem(false, postOffice, new TMLserverStateStack(postOffice), 9, false, true, 1));
+        var ex = Assert.Throws<ArgumentException>(() => new TMLsystem(false, postOffice, new TMLserverStateStack(postOffice), 9, false, true, new TMLserverSettings()));
         Assert.Equal("TMLsystem.SystemConfiguration is illegal", ex.Message);
     }
 
@@ -268,12 +277,12 @@ public class MLsystemTests
         var rig = new Rig();
         rig.System.Standby.AllStandby();
         rig.System.Standby.AllStandby();
-        Assert.Single(rig.Stack.Queue);
+        Assert.Single(rig.Stack.Queue());
         Assert.Single(rig.Sent);
 
         rig.System.TGprocess(MasterAnswer(0xFF, 0xC1));
         rig.System.FunctionKey.KeyResponse(rig.PostOffice, true);
-        Assert.Empty(rig.Stack.Queue);
+        Assert.Empty(rig.Stack.Queue());
         Assert.Equal(Rig.Ml("C1FF010B0000000403040A0100E200"), rig.Sent[^1]);
     }
 
@@ -291,7 +300,7 @@ public class MLsystemTests
 
         Rig.Elapse(6000);
         Assert.Contains("51:States Stack Timeout (Stack Progress is too low)", rig.Warnings);
-        Assert.Empty(rig.Stack.Queue);
+        Assert.Empty(rig.Stack.Queue());
         Assert.Same(rig.Stack, timeout);
     }
 

@@ -1,6 +1,8 @@
 // C++ port of MLsystem.cs.
 #include "MLsystem.h"
 
+#include "MLsrvAdm.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -49,8 +51,8 @@ uint64_t LocalFileTime(const std::tm& local, int milliseconds)
 // ==== TMLsystem ====
 
 TMLsystem::TMLsystem(bool standbyDebug, THWpostOffice* postOffice, TMLserverStateStack* stateStack, int systemConfiguration,
-    bool disablePCNavigator, bool fKeyBox, uint8_t internetSwitch)
-    : FPostOffice(postOffice), FStateStack(stateStack)
+    bool disablePCNavigator, bool fKeyBox, TMLserverSettings& registry)
+    : registry(registry), FPostOffice(postOffice), FStateStack(stateStack)
 {
     if (postOffice == nullptr)
         throw ArgumentException("TMLsystem.PostOffice has not been assigned");
@@ -60,7 +62,6 @@ TMLsystem::TMLsystem(bool standbyDebug, THWpostOffice* postOffice, TMLserverStat
         throw ArgumentException("TMLsystem.SystemConfiguration is illegal");
     FSystemConfiguration = static_cast<uint8_t>(systemConfiguration);
     FDisablePCNavigator = disablePCNavigator;
-    FInternetSwitch = internetSwitch;
     if (!postOffice->UseUSB())
         fKeyBox = false;
     FMasterExist = std::unique_ptr<TMasterExist>(new TMasterExist(this));
@@ -70,6 +71,16 @@ TMLsystem::TMLsystem(bool standbyDebug, THWpostOffice* postOffice, TMLserverStat
     if (FSystemConfiguration == 1 || FSystemConfiguration == 4 || FSystemConfiguration == 5 || FSystemConfiguration == 6 ||
         FSystemConfiguration == 8)
         FAutoClock = std::unique_ptr<TAutoClock>(new TAutoClock(this));
+}
+
+void TMLsystem::Destroy()
+{
+    FFunctionKey->Destroy();
+    FAudioLinkLog->Destroy();
+    FMasterExist->Destroy();
+    if (FAutoClock)
+        FAutoClock->Destroy();
+    FStandby->Destroy();
 }
 
 TMLsystem::~TMLsystem() = default;
@@ -170,14 +181,14 @@ TMasterExist::TMasterExist(TMLsystem* system) : system(system)
     case 2:
         FQueryAM = std::unique_ptr<TMasterExistQuery>(new TMasterExistQuery(system, u8(MlNode::Am)));
         FServe = std::unique_ptr<TMasterExistServe>(new TMasterExistServe(system));
-        if (system->InternetSwitch() == 1)
+        if (system->registry.RegReadInt(TMLserverSettings::BeoLinkPC, "InternetSwitch", 1) == 1)
             FSL = std::unique_ptr<TMasterExistSL>(new TMasterExistSL(system));
         break;
     case 3:
     case 7:
         FQueryAM = std::unique_ptr<TMasterExistQuery>(new TMasterExistQuery(system, u8(MlNode::Am)));
         FQueryVM = std::unique_ptr<TMasterExistQuery>(new TMasterExistQuery(system, u8(MlNode::Vm)));
-        if (system->InternetSwitch() == 1)
+        if (system->registry.RegReadInt(TMLserverSettings::BeoLinkPC, "InternetSwitch", 1) == 1)
             FSL = std::unique_ptr<TMasterExistSL>(new TMasterExistSL(system));
         break;
     case 4:
@@ -186,7 +197,7 @@ TMasterExist::TMasterExist(TMLsystem* system) : system(system)
     case 8:
         FQueryVM = std::unique_ptr<TMasterExistQuery>(new TMasterExistQuery(system, u8(MlNode::Vm)));
         FServe = std::unique_ptr<TMasterExistServe>(new TMasterExistServe(system));
-        if (system->InternetSwitch() == 1 && !system->DisablePCNavigator())
+        if (system->registry.RegReadInt(TMLserverSettings::BeoLinkPC, "InternetSwitch", 1) == 1 && !system->DisablePCNavigator())
             FSL = std::unique_ptr<TMasterExistSL>(new TMasterExistSL(system));
         break;
     default:
@@ -195,6 +206,20 @@ TMasterExist::TMasterExist(TMLsystem* system) : system(system)
     timer.Interval(2000);
     timer.Enabled(false);
     timer.OnTimer([this] { OnTimer(); });
+}
+
+void TMasterExist::Destroy()
+{
+    FUserMasterExistQuery->Destroy();
+    if (FQueryAM)
+        FQueryAM->Destroy();
+    if (FQueryVM)
+        FQueryVM->Destroy();
+    if (FServe)
+        FServe->Destroy();
+    timer.Enabled(false);
+    if (FSL)
+        FSL->Destroy();
 }
 
 TMasterExist::~TMasterExist() = default;
@@ -243,6 +268,13 @@ TUserMasterExistQuery::TUserMasterExistQuery(TMLsystem* system)
 {
     queryAM = std::unique_ptr<TMasterExistQuery>(new TMasterExistQuery(system, u8(MlNode::Am)));
     queryVM = std::unique_ptr<TMasterExistQuery>(new TMasterExistQuery(system, u8(MlNode::Vm)));
+}
+
+void TUserMasterExistQuery::Destroy()
+{
+    queryAM->Destroy();
+    queryVM->Destroy();
+    records.clear();
 }
 
 TUserMasterExistQuery::~TUserMasterExistQuery() = default;
@@ -294,6 +326,12 @@ TMasterExistQuery::TMasterExistQuery(TMLsystem* system, uint8_t destination) : s
     timer.Interval(1000);
     timer.Enabled(false);
     timer.OnTimer([this] { OnTimer(); });
+}
+
+void TMasterExistQuery::Destroy()
+{
+    timer.Enabled(false);
+    requesters.clear();
 }
 
 void TMasterExistQuery::TGprocess(const std::vector<uint8_t>& tg)
@@ -367,6 +405,10 @@ void TMasterExistQuery::AnswerAll(bool exists)
 
 // ==== TMasterExistServe ====
 
+void TMasterExistServe::Destroy()
+{
+}
+
 void TMasterExistServe::TGprocess(const std::vector<uint8_t>& tg)
 {
     if (tg.size() < 10)
@@ -413,6 +455,10 @@ void TMasterExistServe::SendAnswer(uint8_t destination, uint8_t sender)
 }
 
 // ==== TMasterExistSL ====
+
+void TMasterExistSL::Destroy()
+{
+}
 
 void TMasterExistSL::TGprocess(const std::vector<uint8_t>& tg)
 {
@@ -474,6 +520,14 @@ TFunctionKey::TFunctionKey(TMLsystem* system, bool box) : system(system), FBox(b
         retryTimer->Enabled(false);
         retryTimer->OnTimer([this] { OnRetryTimer(); });
     }
+}
+
+void TFunctionKey::Destroy()
+{
+    if (retryTimer)
+        retryTimer->Enabled(false);
+    responseTimer.Enabled(false);
+    applicants.clear();
 }
 
 TFunctionKey::~TFunctionKey() = default;
@@ -727,6 +781,14 @@ TAudioLinkLog::TAudioLinkLog(TMLsystem* system)
         FServe = std::unique_ptr<TAudioLinkLogServe>(new TAudioLinkLogServe(system));
 }
 
+void TAudioLinkLog::Destroy()
+{
+    if (FQuery)
+        FQuery->Destroy();
+    if (FServe)
+        FServe->Destroy();
+}
+
 TAudioLinkLog::~TAudioLinkLog() = default;
 
 void TAudioLinkLog::TGprocess(const std::vector<uint8_t>& tg)
@@ -744,6 +806,12 @@ TAudioLinkLogQuery::TAudioLinkLogQuery(TMLsystem* system) : system(system)
     timer.Interval(2000);
     timer.Enabled(false);
     timer.OnTimer([this] { OnTimer(); });
+}
+
+void TAudioLinkLogQuery::Destroy()
+{
+    timer.Enabled(false);
+    requesters.clear();
 }
 
 void TAudioLinkLogQuery::TGprocess(const std::vector<uint8_t>& tg)
@@ -831,6 +899,11 @@ void TAudioLinkLogQuery::AnswerAll(uint8_t sender)
 }
 
 // ==== TAudioLinkLogServe ====
+
+void TAudioLinkLogServe::Destroy()
+{
+    listeners.clear();
+}
 
 void TAudioLinkLogServe::TGprocess(const std::vector<uint8_t>& tg)
 {
@@ -986,6 +1059,10 @@ TStandby::TStandby(bool debug, TMLsystem* system) : system(system)
     system->StateStack().Register(this);
 }
 
+void TStandby::Destroy()
+{
+}
+
 void TStandby::AllStandby()
 {
     system->StateStack().Push(TStateRecord{.Component = this, .State = cStateAllStandby});
@@ -1107,6 +1184,11 @@ TAutoClock::TAutoClock(TMLsystem* system) : system(system)
     timer.Interval(10000);
     timer.Enabled(true);
     timer.OnTimer([this] { OnTimer(); });
+}
+
+void TAutoClock::Destroy()
+{
+    timer.Enabled(false);
 }
 
 void TAutoClock::SetEnabled(bool value)

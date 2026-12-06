@@ -27,6 +27,12 @@ class TMLserverSettings;
 class MLSRV_CPP_API TBOaudio final : public TObject
 {
 public:
+    /// <summary>
+    /// Destructor 0x41e6cf4: free the adjust timer (+0x7c), the display timer (+0x80) and the registry (+0x78; here the
+    /// host's TMLserverSettings, which stays).
+    /// </summary>
+    void Destroy();
+
     /// <summary>VMT +0x30, 0x41e698c (Create(AOwner, MLsystem); Owner dropped).</summary>
     TBOaudio(TMLsystem* system, TMLserverSettings& registry);
 

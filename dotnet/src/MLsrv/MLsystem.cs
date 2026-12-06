@@ -20,17 +20,18 @@ public sealed class TMLsystem
     /// <param name="systemConfiguration">Registry "SystemConfiguration", 1–8.</param>
     /// <param name="disablePCNavigator">Registry "DisablePCNavigator" (field +0x27).</param>
     /// <param name="fKeyBox">Bus key via the USB object Key of the box (otherwise ML lock manager); without USB always off.</param>
-    /// <param name="internetSwitch">Registry "InternetSwitch", passed in by the admin (MLsrv reads no values itself).</param>
+    /// <param name="registry">Rebuild-specific: the Registry values; TMasterExist (0x41d20dc) and TMLgenericDevice
+    /// (0x41d6e28) read "InternetSwitch" from it (0x41c7db4) as the original reads the Registry.</param>
     public TMLsystem(bool standbyDebug, THWpostOffice postOffice, TMLserverStateStack stateStack, int systemConfiguration,
-        bool disablePCNavigator, bool fKeyBox, byte internetSwitch)
+        bool disablePCNavigator, bool fKeyBox, TMLserverSettings registry)
     {
+        this.registry = registry;
         PostOffice = postOffice ?? throw new ArgumentException("TMLsystem.PostOffice has not been assigned");
         StateStack = stateStack ?? throw new ArgumentException("TMLsystem.StateStack has not been assigned");
         if (systemConfiguration is < 1 or > 8)
             throw new ArgumentException("TMLsystem.SystemConfiguration is illegal");
         SystemConfiguration = (byte)systemConfiguration;
         DisablePCNavigator = disablePCNavigator;
-        InternetSwitch = internetSwitch;
         if (!postOffice.UseUSB)
             fKeyBox = false;
         MasterExist = new TMasterExist(this);
@@ -39,6 +40,19 @@ public sealed class TMLsystem
         Standby = new TStandby(standbyDebug, this);
         if (SystemConfiguration is 1 or 4 or 5 or 6 or 8)
             AutoClock = new TAutoClock(this);
+    }
+
+    /// <summary>
+    /// Destructor 0x41d1e74: free FunctionKey (+0x40), AudioLinkLog (+0x3c), MasterExist (+0x38) and AutoClock (+0x48); the
+    /// inherited TComponent.Destroy then frees the owned Standby (+0x44, created with Owner = self at 0x41d1d7f).
+    /// </summary>
+    public void Destroy()
+    {
+        FunctionKey.Destroy();
+        AudioLinkLog.Destroy();
+        MasterExist.Destroy();
+        AutoClock?.Destroy();
+        Standby.Destroy();
     }
 
     /// <summary>Field +0x24: Registry "SystemConfiguration" (1 PC is AM and VM, 2 PC is VM, 3/7 ordinary node, 4/5/6/8 PC is AM).</summary>
@@ -53,8 +67,8 @@ public sealed class TMLsystem
     /// <summary>Field +0x27.</summary>
     public bool DisablePCNavigator { get; }
 
-    /// <summary>Registry "InternetSwitch" (in the original read by TMasterExist/TMLgenericDevice; rebuild: from the admin).</summary>
-    public byte InternetSwitch { get; }
+    // Rebuild-specific: Registry values for TMasterExist and TMLgenericDevice.
+    internal readonly TMLserverSettings registry;
 
     /// <summary>Event +0x28 (sender), fired by <see cref="CrashDump"/>; Admin: 0x4211e48.</summary>
     public event Action<object>? OnCrashDump;
@@ -181,14 +195,14 @@ public sealed class TMasterExist
             case 2:
                 QueryAM = new TMasterExistQuery(system, (byte)MlNode.Am);
                 Serve = new TMasterExistServe(system);
-                if (system.InternetSwitch == 1)
+                if (system.registry.RegReadInt(TMLserverSettings.BeoLinkPC, "InternetSwitch", 1) == 1)
                     SL = new TMasterExistSL(system);
                 break;
             case 3:
             case 7:
                 QueryAM = new TMasterExistQuery(system, (byte)MlNode.Am);
                 QueryVM = new TMasterExistQuery(system, (byte)MlNode.Vm);
-                if (system.InternetSwitch == 1)
+                if (system.registry.RegReadInt(TMLserverSettings.BeoLinkPC, "InternetSwitch", 1) == 1)
                     SL = new TMasterExistSL(system);
                 break;
             case 4:
@@ -197,11 +211,25 @@ public sealed class TMasterExist
             case 8:
                 QueryVM = new TMasterExistQuery(system, (byte)MlNode.Vm);
                 Serve = new TMasterExistServe(system);
-                if (system.InternetSwitch == 1 && !system.DisablePCNavigator)
+                if (system.registry.RegReadInt(TMLserverSettings.BeoLinkPC, "InternetSwitch", 1) == 1 && !system.DisablePCNavigator)
                     SL = new TMasterExistSL(system);
                 break;
         }
         timer = new TTimer { Interval = 2000, Enabled = false, OnTimer = OnTimer };
+    }
+
+    /// <summary>
+    /// Destructor 0x41d2364: free UserMasterExistQuery (+0x40), QueryAM (+0x38), QueryVM (+0x3c), Serve (+0x44) and the
+    /// timer (+0x28); the inherited TComponent.Destroy then frees the owned SL (+0x48, Owner = self at 0x41d21bd).
+    /// </summary>
+    public void Destroy()
+    {
+        UserMasterExistQuery.Destroy();
+        QueryAM?.Destroy();
+        QueryVM?.Destroy();
+        Serve?.Destroy();
+        timer.Enabled = false;
+        SL?.Destroy();
     }
 
     /// <summary>Query to the audio master 0xC1 (field +0x38).</summary>
@@ -273,6 +301,16 @@ public sealed class TUserMasterExistQuery : TMLServerBaseComponent
         queryVM = new TMasterExistQuery(system, (byte)MlNode.Vm);
     }
 
+    /// <summary>
+    /// Destructor 0x41d5204: free queryAM (+0x34) and queryVM (+0x38), dispose the records of list +0x3c and free it.
+    /// </summary>
+    public void Destroy()
+    {
+        queryAM.Destroy();
+        queryVM.Destroy();
+        records.Clear();
+    }
+
     /// <summary>Result (event +0x40: sender, address, exists, requester); TSystem: 0x4208e94.</summary>
     public event Action<object, byte, bool, object?>? OnResult;
 
@@ -333,6 +371,15 @@ public sealed class TMasterExistQuery
         this.system = system;
         Destination = destination;
         timer = new TTimer { Interval = 1000, Enabled = false, OnTimer = OnTimer };
+    }
+
+    /// <summary>
+    /// Destructor 0x41d2608: free the timer (+0x28) and the requester list (+0x2c).
+    /// </summary>
+    public void Destroy()
+    {
+        timer.Enabled = false;
+        requesters.Clear();
     }
 
     /// <summary>Queried master (field +0x30).</summary>
@@ -422,6 +469,11 @@ public sealed class TMasterExistServe
     /// <summary>0x41d28e4.</summary>
     internal TMasterExistServe(TMLsystem system) => this.system = system;
 
+    /// <summary>Destructor 0x41d296c: only the inherited TComponent.Destroy.</summary>
+    public void Destroy()
+    {
+    }
+
     /// <summary>+0x34, 0x41d2b34.</summary>
     public void TGprocess(byte[] tg)
     {
@@ -469,6 +521,11 @@ public sealed class TMasterExistSL
 
     /// <summary>0x41d2928.</summary>
     internal TMasterExistSL(TMLsystem system) => this.system = system;
+
+    /// <summary>Destructor 0x41d2994: only the inherited TComponent.Destroy.</summary>
+    public void Destroy()
+    {
+    }
 
     /// <summary>+0x34, 0x41d2bd4.</summary>
     public void TGprocess(byte[] tg)
@@ -534,6 +591,17 @@ public sealed class TFunctionKey
         }
     }
 
+    /// <summary>
+    /// Destructor 0x41d2e04: free the retry timer (+0x40), the response timer (+0x3c) and the applicant list (+0x38).
+    /// </summary>
+    public void Destroy()
+    {
+        if (retryTimer != null)
+            retryTimer.Enabled = false;
+        responseTimer.Enabled = false;
+        applicants.Clear();
+    }
+
     /// <summary>Key via the USB object Key of the box (field +0x30).</summary>
     public bool Box { get; }
 
@@ -543,8 +611,6 @@ public sealed class TFunctionKey
     /// <summary>Current local owner (field +0x34).</summary>
     public TMLServerBaseComponent? LocalKeyOwner { get; private set; }
 
-    /// <summary>Waiting applicants. Name not confirmed in the original.</summary>
-    public IReadOnlyList<TMLServerBaseComponent> Applicants => applicants;
 
     /// <summary>Event +0x28 (sender).</summary>
     public event Action<object>? OnChange;
@@ -804,6 +870,15 @@ public sealed class TAudioLinkLog
             Serve = new TAudioLinkLogServe(system);
     }
 
+    /// <summary>
+    /// Destructor 0x41d3b84: free Query (+0x28) and Serve (+0x2c).
+    /// </summary>
+    public void Destroy()
+    {
+        Query?.Destroy();
+        Serve?.Destroy();
+    }
+
     /// <summary>Field +0x28.</summary>
     public TAudioLinkLogQuery? Query { get; }
 
@@ -833,6 +908,15 @@ public sealed class TAudioLinkLogQuery
     {
         this.system = system;
         timer = new TTimer { Interval = 2000, Enabled = false, OnTimer = OnTimer };
+    }
+
+    /// <summary>
+    /// Destructor 0x41d3cac: free the timer (+0x28) and the requester list (+0x30).
+    /// </summary>
+    public void Destroy()
+    {
+        timer.Enabled = false;
+        requesters.Clear();
     }
 
     /// <summary>Destination of the running request (field +0x2c).</summary>
@@ -949,6 +1033,14 @@ public sealed class TAudioLinkLogServe
 
     /// <summary>+0x30, 0x41d3fbc.</summary>
     internal TAudioLinkLogServe(TMLsystem system) => this.system = system;
+
+    /// <summary>
+    /// Destructor 0x41d400c: free the listener list (+0x2c).
+    /// </summary>
+    public void Destroy()
+    {
+        listeners.Clear();
+    }
 
     /// <summary>Field +0x28.</summary>
     public bool Active { get; private set; }
@@ -1122,6 +1214,11 @@ public sealed class TStandby : TMLServerBaseComponentWithState
         system.StateStack.Register(this);
     }
 
+    /// <summary>Destructor 0x41d4854: only the inherited TComponent.Destroy.</summary>
+    public void Destroy()
+    {
+    }
+
     /// <summary>Result of the sequence (event +0x48: sender, success); Admin: 0x421242c.</summary>
     public event Action<object, bool>? OnResult;
 
@@ -1244,6 +1341,14 @@ public sealed class TAutoClock : TMLServerBaseComponent
     {
         this.system = system;
         timer = new TTimer { Interval = 10000, Enabled = true, OnTimer = OnTimer };
+    }
+
+    /// <summary>
+    /// Destructor 0x41d4d14: free the timer (+0x34).
+    /// </summary>
+    public void Destroy()
+    {
+        timer.Enabled = false;
     }
 
     /// <summary>0x41d4d48 / 0x41d4d50: timer; when switched on, immediately send the time to all.</summary>

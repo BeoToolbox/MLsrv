@@ -7,7 +7,7 @@ using MLsrvControl;
 /// given as arguments and writes the telegram log. User commands go through MLsrvControl, developer commands
 /// (/send, /poke, /ir …) directly to MLsrv.
 /// </summary>
-sealed class Commands
+sealed partial class Commands
 {
     private sealed record Command(string Name, string[] Aliases, string Args, string Help, bool Box, Action<string[]> Run);
 
@@ -57,16 +57,22 @@ sealed class Commands
         Add("bass", [], "+|-|<n>", "Bass", true, a => Sound(a, c => c.BassUp(), c => c.BassDown(), (x, v) => x.BassChange(v)));
         Add("treble", [], "+|-|<n>", "Treble", true, a => Sound(a, c => c.TrebleUp(), c => c.TrebleDown(), (x, v) => x.TrebleChange(v)));
         Add("balance", [], "+|-|<n>", "Balance", true, a => Sound(a, c => c.BalanceRight(), c => c.BalanceLeft(), (x, v) => x.BalanceChange(v)));
-        Add("loudness", [], "on|off", "Loudness", true, a => control!.SetLoudness(OnOff(a, 0)));
+        Add("loudness", [], "on|off", "Loudness", true, a => { var on = OnOff(a, 0); if (SoundOn()) control!.SetLoudness(on); });
         Add("mute", [], "speaker|hp on|off", "Mute speakers or headphones", true, Mute);
-        Add("sound", [], "", "Request sound values from the device", true, _ => Box(x => x.BOaudio.RequestSound()));
+        Add("sound", [], "", "Request sound values from the device", true, _ => { if (SoundOn()) Box(x => x.BOaudio.RequestSound()); });
         Add("powerlink", [], "on|off", "PowerLink power", true, a => { var on = OnOff(a, 0); Box(x => x.BOaudio.SetPowerLinkPower(on)); });
 
         Add("ir", [], "<hex>", "Inject an IR telegram (4 bytes)", true, a => { var t = Hex(a); Box(x => x.PokeReceiveTGIR(t)); });
         Add("send", [], "<hex>", "Send an ML telegram", true, a => { var t = Hex(a); Box(x => x.PostOffice.TransmitMLasText(t)); });
         Add("poke", [], "<hex>", "Simulate ML reception", true, a => { var t = Hex(a); Box(x => x.PokeReceiveTGML(t)); });
         Add("deviceid", [], "", "Query the box device ID", true, _ => Box(x => x.PostOffice.USBproxy.RequestDeviceID()));
-        Add("clock", [], "", "Request the clock", true, _ => Box(x => x.MLsystem.AutoClock?.RequestClock()));
+        Add("clock", [], "", "Request the clock", true, _ => Box(x =>
+        {
+            if (x.MLsystem.AutoClock is { } clock)
+                clock.RequestClock();
+            else
+                ui.WriteLine($"No clock with SystemConfiguration {x.MLsystem.SystemConfiguration} (only 1, 4, 5, 6, 8).", "31");
+        }));
 
         Add("config", [], "[beoport|bo <name> <value>]", "Show or change settings: BeoPort and B&O system (see /help config)", false, Config);
         Add("restart", [], "", "Rebuild the admin with the start values", false, _ => Restart());
@@ -138,11 +144,20 @@ sealed class Commands
             Y("OptionsProgramming"), B("DisablePCNavigator"), B("FKeyBox"), settings);
         control = new TMLserverControl(admin);
         admin.CentralSources.OriginalCompatibility = serverConfig.CompatibilityMode;
-        admin.PostOffice.USBproxy.Telegram += Log;
+        // The telegrams come as debug lines "TX: … [Raw …]" / "RX: … [Raw …]" of the USB proxy (only with Debug on).
+        admin.PostOffice.USBproxy.SetDebug(true);
+        admin.PostOffice.USBproxy.OnDebug += (_, line) =>
+        {
+            if (TelegramLine().Match(line) is { Success: true } m)
+                Log(m.Groups[1].Value, Convert.FromHexString(m.Groups[2].Value.Replace(" ", "")));
+        };
         admin.PostOffice.OnWarning += (_, code, text) => ui.WriteLine($"WARNING {code}: {text}", "33");
         admin.PostOffice.OnConnectedChanged += _ => UpdateStatus();
         admin.PostOffice.OnInitChanged += _ => UpdateStatus();
         control.ThreadException += ex => ui.WriteLine($"Error: {ex.Message}", "31");
+        var c = control;
+        control.SoundChanged += () => ui.WriteLine(
+            $"Sound: volume {c.Volume}, bass {c.Bass}, treble {c.Treble}, balance {c.Balance}, loudness {(c.Loudness ? "on" : "off")}", "1");
         admin.CentralSources.OnActiveSourceChange += (_, source) =>
         {
             ui.WriteLine($"== Source: {(MlSource)source}", "1;35");
@@ -219,12 +234,24 @@ sealed class Commands
     // "+" and "-" one step through MLsrvControl; a number sets the value directly in TBOaudio.
     private void Sound(string[] args, Action<TMLserverControl> up, Action<TMLserverControl> down, Action<TBOaudio, byte> set)
     {
-        switch (Arg(args, 0))
+        var value = Arg(args, 0);
+        if (!SoundOn())
+            return;
+        switch (value)
         {
             case "+": up(control!); break;
             case "-": down(control!); break;
             default: var v = (byte)Number(args, 0); Box(a => set(a.BOaudio, v)); break;
         }
+    }
+
+    // TBOaudio sends sound telegrams only while audio is active (0x41e77b8 and the setters); otherwise say why nothing happens.
+    private bool SoundOn()
+    {
+        if (admin!.BOaudio.SoundActive)
+            return true;
+        ui.WriteLine("No source active – sound commands need a running source.", "31");
+        return false;
     }
 
     private void Mute(string[] args)
@@ -337,6 +364,9 @@ sealed class Commands
         var compat = a.CentralSources.OriginalCompatibility ? "on" : "off";
         ui.SetStatus($"BeoPort  │  {box}  │  Source: {(MlSource)a.CentralSources.GetActiveSource()}  │  Log: {logMode}  │  Compat: {compat}  │  /help");
     }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@": (TX|RX): (?!IGNORING).*\[Raw ([0-9A-F ]*)\]$")]
+    private static partial System.Text.RegularExpressions.Regex TelegramLine();
 
     private void Log(string direction, byte[] bytes)
     {

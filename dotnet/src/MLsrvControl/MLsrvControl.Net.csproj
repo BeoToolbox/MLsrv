@@ -4,10 +4,12 @@
     <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- Assembly .Net: differs from the C++ library mlsrv/mlsrvcontrol, which Windows and macOS would not tell apart. -->
+    <RootNamespace>MLsrvControl</RootNamespace>
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\MLsrv\MLsrv.csproj" />
+    <ProjectReference Include="..\MLsrv\MLsrv.Net.csproj" />
   </ItemGroup>
 
 </Project>

@@ -32,6 +32,10 @@ TPCgenericDevice::TPCgenericDevice(TMLsystem* system, TMLserverSettings& registr
     FPositionFromConnect = positionFromConnect;
 }
 
+void TPCgenericDevice::Destroy()
+{
+}
+
 // ---- Virtual methods ----
 
 void TPCgenericDevice::UpdateState()

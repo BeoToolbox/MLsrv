@@ -13,6 +13,7 @@
 
 using namespace mlsrv;
 using MLsystemTests::MasterAnswer;
+using MLsystemTests::Queue;
 using MLsystemTests::Rig;
 using testrunner::Contains;
 using testrunner::Hex;
@@ -112,7 +113,8 @@ TEST(MLsystemTests, Constructor_RejectsIllegalConfiguration)
 {
     auto postOffice = Rig::NewPostOffice();
     TMLserverStateStack stack(postOffice.get());
-    auto ex = THROWS(ArgumentException, TMLsystem(false, postOffice.get(), &stack, 9, false, true, 1));
+    TMLserverSettings settings;
+    auto ex = THROWS(ArgumentException, TMLsystem(false, postOffice.get(), &stack, 9, false, true, settings));
     CHECK_EQ(std::string("TMLsystem.SystemConfiguration is illegal"), std::string(ex.what()));
 }
 
@@ -196,12 +198,12 @@ TEST(MLsystemTests, Stack_SecondOrderWaits)
     Rig rig;
     rig.System.Standby().AllStandby();
     rig.System.Standby().AllStandby();
-    CHECK_EQ(1u, rig.Stack.Queue().size());
+    CHECK_EQ(1u, Queue(rig.Stack).size());
     CHECK_EQ(1u, rig.Sent().size());
 
     rig.System.TGprocess(MasterAnswer(0xFF, 0xC1));
     rig.System.FunctionKey().KeyResponse(&rig.PostOffice, true);
-    CHECK(rig.Stack.Queue().empty());
+    CHECK(Queue(rig.Stack).empty());
     CHECK_EQ(Rig::Ml("C1FF010B0000000403040A0100E200"), Last(rig.Sent()));
 }
 
@@ -218,7 +220,7 @@ TEST(MLsystemTests, Stack_WatchdogClearsQueue)
 
     TTimer::ProcessTimers(TickCount64() + 6000);
     CHECK(Contains(rig.Warnings, "51:States Stack Timeout (Stack Progress is too low)"));
-    CHECK(rig.Stack.Queue().empty());
+    CHECK(Queue(rig.Stack).empty());
     CHECK(timeout == &rig.Stack);
 }
 

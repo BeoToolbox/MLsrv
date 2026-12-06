@@ -56,6 +56,9 @@ struct TStateRecord
 class MLSRV_CPP_API TMLserverStateStack final : public TObject
 {
 public:
+    /// <summary>Destructor 0x420eba4: free the component list (+0x30), the timer (+0x28) and the queue (+0x2c).</summary>
+    void Destroy();
+
     /// <summary>+0x30, 0x420eac4.</summary>
     explicit TMLserverStateStack(THWpostOffice* postOffice);
     ~TMLserverStateStack() override;
@@ -70,9 +73,6 @@ public:
     /// <summary>Watchdog time in ms (0x420ef04 / 0x420ef0c; Registry "TimeoutProgressStack").</summary>
     int Timeout() const { return timer.Interval(); }
     void Timeout(int value) { timer.Interval(value); }
-
-    /// <summary>Waiting requests, front one first. Name not confirmed in the original.</summary>
-    const std::vector<TStateRecord>& Queue() const { return queue; }
 
     /// <summary>+0x34, 0x420ebf0: add component if not yet present.</summary>
     void Register(TMLServerBaseComponentWithState* component);

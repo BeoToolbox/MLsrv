@@ -50,6 +50,14 @@ public sealed class TPLmsgCtr
         StaticPLAdr = registry.RegReadInt(TMLserverSettings.BeoLinkPC, "StaticPLAdr", 0);
     }
 
+    /// <summary>
+    /// Destructor 0x420e21c: free the timer (+0x3c).
+    /// </summary>
+    public void Destroy()
+    {
+        timer.Enabled = false;
+    }
+
     private readonly TMLserverSettings registry;
 
     /// <summary>Registry "StaticPLAdr" (field +0x44).</summary>

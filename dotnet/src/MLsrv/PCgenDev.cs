@@ -47,6 +47,11 @@ public class TPCgenericDevice : TMLServerBaseComponent
         PositionFromConnect = positionFromConnect;
     }
 
+    /// <summary>Destructor 0x41da4d0 (also of the PCsysDev classes): only the inherited TComponent.Destroy.</summary>
+    public virtual void Destroy()
+    {
+    }
+
     // ---- Fields ----
 
     /// <summary>ML source number (field +0x34); the admin sets it for N.MUSIC/N.RADIO from the registry, TPCsources for CD.</summary>

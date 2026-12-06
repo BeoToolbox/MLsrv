@@ -20,6 +20,9 @@ namespace mlsrv {
 class MLSRV_CPP_API TMLcentralSources final : public TMLServerBaseComponentWithState
 {
 public:
+    /// <summary>Destructor 0x41d9b6c: free ListenIn (+0xb0), the devices +0xb4 … +0xe4 and the device list (+0x48).</summary>
+    void Destroy();
+
     /// <summary>
     /// VMT +0x68, 0x41d9764 (Owner omitted; the admin owns the object). <paramref name="internetSwitch"/> is the
     /// admin's parameter (registry "InternetSwitch", field +0x4c, not read in the unit). Video devices exist with
@@ -181,6 +184,29 @@ private:
         devices.push_back(device.get());
         return device;
     }
+
+    // Relays of the device events (method pointers set in the constructor 0x41d99e3 … 0x41d9b06): if the event of the
+    // central is assigned, call it with the sender of the device and its argument.
+    /// <summary>0x41da0c0: device event +0x88 → event +0x68.</summary>
+    void DeviceMuteByMaster(TObject* sender, bool value);
+    /// <summary>0x41da0d4: device event +0x90 → event +0x70.</summary>
+    void DeviceReplaced(TObject* sender, bool value);
+    /// <summary>0x41da104: device event +0x38 (also of ListenIn) → event +0x38.</summary>
+    void DeviceStateChange(TObject* sender);
+    /// <summary>0x41da118: device event +0x98 → event +0x78.</summary>
+    void DeviceStandby(TObject* sender);
+    /// <summary>0x41da0a4: device event +0xa0 → event +0x80.</summary>
+    void DeviceReselected(TObject* sender);
+    /// <summary>0x41da12c: device event +0xa8 → event +0x88.</summary>
+    void DeviceHardStandbyFail(TObject* sender);
+    /// <summary>0x41da148: device event +0xb0 → event +0x90.</summary>
+    void DeviceConnectionChange(TObject* sender);
+    /// <summary>0x41da0e8: device event +0xc0 → event +0x98.</summary>
+    void DeviceSelectRejected(TObject* sender, uint8_t code);
+    /// <summary>0x41da2b8: device event +0xb8 → event +0xa0.</summary>
+    void DeviceNetSourceReplaced(TObject* sender, uint8_t source);
+    /// <summary>0x41da2d4: device event +0xc8 → event +0xa8.</summary>
+    void DeviceSystemStatus(TObject* sender);
 
     // 0x41da014 (device event +0x78): if the device is now running, all other running devices with a different source
     // are signed off at the master via SoftStandby (except +0x4d); then +0x50 and +0x58 with the active source.

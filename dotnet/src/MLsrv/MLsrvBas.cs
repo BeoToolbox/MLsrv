@@ -228,4 +228,7 @@ public class TMLServerBaseObject
 
     /// <summary>Pass a sub-object's OnDebug unchanged (prDebug, 0x41cb95c / 0x41cd51c). Name not confirmed in the original.</summary>
     protected void ForwardDebug(object sender, string text) => OnDebug?.Invoke(sender, text);
+
+    /// <summary>Destructor (VMT −4), 0x41c5bd4: only TObject.Destroy, nothing of its own.</summary>
+    public virtual void Destroy() { }
 }

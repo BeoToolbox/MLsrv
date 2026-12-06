@@ -6,8 +6,18 @@
  *   mlsrv_<Class>_get_<Property>     property getter, mlsrv_<Class>_set_<Property> property setter
  *   mlsrv_<Class>_<Event>            event: sets the C callback of this event of this object for this context (NULL removes it)
  *   mlsrv_<Class>_<Name>_2           second overload of a method
- *   mlsrv_TMLserverSettings_Create / mlsrv_TMLserverAdmin_Create and their _Destroy: constructor and release of the
- *                                    two objects the host creates; all other objects are reached through properties.
+ *   mlsrv_<Class>_<Property>         property of type Action (VCL event property, TTimer.OnTimer): sets the one C
+ *                                    callback of this object (NULL removes it)
+ *   mlsrv_<Class>_Create, _Destroy   public constructor (_Create_2 ... for overloads) and release of an object the
+ *                                    host made with it; only for objects made by _Create, never for objects reached
+ *                                    through properties (they belong to their owner, e.g. the admin). Destroy an
+ *                                    object before the objects passed to its _Create. A class that declares the Delphi
+ *                                    destructor (method Destroy, e.g. THWpostOffice: closes the box) has no separate
+ *                                    _Destroy: mlsrv_<Class>_Destroy is that method and afterwards also frees an object
+ *                                    made by mlsrv_<Class>_Create; the _Destroy of a subclass calls it before freeing.
+ *   mlsrv_<Enum>_<Member>            public enum of MLsrv: C enum constants, mlsrv_<Enum> is its underlying type
+ *   mlsrv_<Class>_<Name>             public constant of a class (#define); a static readonly string[] table is an
+ *                                    initializer list for a const char* array
  * Rebuild-specific members of MLsrv (not in the original): TMLserverSettings, TTimer.ProcessTimers, TTimer.NextDue,
  * TUSBMLproxy.Poll and the USB access in TMLServerWDM. A member is declared once, at the class that declares it; a
  * derived handle is passed by a cast (e.g. (mlsrv_TMLgenericDevice*)radio). Overrides are reached that way too.
@@ -15,9 +25,17 @@
  * Threads: every call runs synchronously in the thread of the caller. MLsrv has no thread of its own; as the message
  * loop of the original EXE, the host drives it with mlsrv_TTimer_ProcessTimers, mlsrv_TTimer_get_NextDue and
  * mlsrv_TUSBMLproxy_Poll and makes all calls in that one thread (mlsrvcontrol does this, see mlsrvcontrol.h).
- * Callbacks arrive from the thread that drives Poll and ProcessTimers. An exception inside MLsrv ends the process.
- * The time base of ProcessTimers and NextDue is TickCount64: milliseconds of GetTickCount64 (Windows) or
- * CLOCK_MONOTONIC (elsewhere), as .NET Environment.TickCount64.
+ * Callbacks arrive from the thread that drives Poll and ProcessTimers. The time base of ProcessTimers and NextDue is
+ * TickCount64: milliseconds of GetTickCount64 (Windows) or CLOCK_MONOTONIC (elsewhere), as .NET Environment.TickCount64.
+ *
+ * Errors: no exception leaves a function. An mlsrv_ function that catches an exception of MLsrv (where C# throws, e.g.
+ * mlsrv_TMLserverAdmin_Start without box: "USB Device not found") returns 0, NULL, -1 (strings and arrays) or nothing
+ * and keeps the message for the calling thread: mlsrv_LastError. A call that does not throw clears it. A NULL handle
+ * where an object is needed is such an exception (C# NullReferenceException).
+ * Callbacks: an mlsrv_ function called inside a callback sets or clears mlsrv_LastError for itself. An exception MLsrv
+ * throws while it runs the handlers of an event leaves that event (the remaining callbacks are not called) and the
+ * mlsrv_ function that raised it (e.g. Poll, ProcessTimers) returns as above; MLsrv may then be in a half-done state,
+ * so this is a programming error as in C#. A callback must not throw or longjmp out of MLsrv.
  *
  * Types: handles are opaque; mlsrv_Object is any handle (C# object). bool is int (0 = false). Strings are UTF-8 and
  * NUL-terminated. A byte array parameter is a pointer plus length.
@@ -27,9 +45,9 @@
  * buffer NULL and size 0 to ask for the size. Nullable numbers: int f(..., T* value) returns 0 for null, otherwise 1
  * and the value. ref/out parameters are pointers.
  *
- * Handles stay valid until mlsrv_TMLserverAdmin_Destroy (objects of the admin) or mlsrv_TMLserverSettings_Destroy.
- * The settings must live as long as the admin. Call mlsrv_TMLserverAdmin_Dispose (closes the box) before
- * mlsrv_TMLserverAdmin_Destroy.
+ * Handles stay valid until the _Destroy of the object they were reached from (e.g. mlsrv_TMLserverAdmin_Destroy for
+ * the objects of the admin). The settings must live as long as the admin. Call mlsrv_TMLserverAdmin_Dispose (closes the
+ * box) before mlsrv_TMLserverAdmin_Destroy. mlsrv_TTimer_Destroy takes the timer out of the running timers.
  */
 #ifndef MLSRV_H
 #define MLSRV_H
@@ -59,10 +77,12 @@ typedef struct mlsrv_TMLServerBaseComponent mlsrv_TMLServerBaseComponent;
 typedef struct mlsrv_TMLServerBaseComponentWithState mlsrv_TMLServerBaseComponentWithState;
 typedef struct mlsrv_TMLServerBaseObject mlsrv_TMLServerBaseObject;
 typedef struct mlsrv_TMLserverStateStack mlsrv_TMLserverStateStack;
+typedef struct mlsrv_TTimer mlsrv_TTimer;
 typedef struct mlsrv_TMLserverSettings mlsrv_TMLserverSettings;
 typedef struct mlsrv_TMLserverAdmin mlsrv_TMLserverAdmin;
 typedef struct mlsrv_THWpostOffice mlsrv_THWpostOffice;
 typedef struct mlsrv_TUSBMLproxy mlsrv_TUSBMLproxy;
+typedef struct mlsrv_TBLactiveFlash mlsrv_TBLactiveFlash;
 typedef struct mlsrv_TMLServerWDM mlsrv_TMLServerWDM;
 typedef struct mlsrv_TMLsystem mlsrv_TMLsystem;
 typedef struct mlsrv_TMasterExist mlsrv_TMasterExist;
@@ -122,6 +142,192 @@ typedef struct mlsrv_TStateRecord
     uint8_t P5;
 } mlsrv_TStateRecord;
 
+/* Message of the exception the last mlsrv_ function of this thread caught (string pattern of this file); -1: that
+   call did not throw. Does not change it. */
+MLSRV_API int32_t mlsrv_LastError(char* buffer, int32_t size);
+
+/* MlNode (MLsrvTyp) */
+typedef uint8_t mlsrv_MlNode;
+enum
+{
+    mlsrv_MlNode_All = 0x80,
+    mlsrv_MlNode_Audio = 0x81,
+    mlsrv_MlNode_AllSourceUsers = 0x83,
+    mlsrv_MlNode_Vm = 0xC0,
+    mlsrv_MlNode_Am = 0xC1,
+    mlsrv_MlNode_ProductionTest = 0xFD,
+    mlsrv_MlNode_IosTest = 0xFE,
+    mlsrv_MlNode_MlTool = 0xFF
+};
+
+/* MlTelegramType (MLsrvTyp) */
+typedef uint8_t mlsrv_MlTelegramType;
+enum
+{
+    mlsrv_MlTelegramType_CommandA = 0x0A,
+    mlsrv_MlTelegramType_CommandB = 0x0B,
+    mlsrv_MlTelegramType_Status = 0x14,
+    mlsrv_MlTelegramType_ReqMenu = 0x28,
+    mlsrv_MlTelegramType_InfMenu = 0x2A,
+    mlsrv_MlTelegramType_InfSta = 0x2C,
+    mlsrv_MlTelegramType_ResDr = 0x2E,
+    mlsrv_MlTelegramType_ResDs = 0x2F,
+    mlsrv_MlTelegramType_Test = 0x40,
+    mlsrv_MlTelegramType_Conf3 = 0x5E
+};
+
+/* MlSource (MLsrvTyp) */
+typedef uint8_t mlsrv_MlSource;
+enum
+{
+    mlsrv_MlSource_Ma = 0x00,
+    mlsrv_MlSource_NonConfSub = 0x01,
+    mlsrv_MlSource_VTuner = 0x0A,
+    mlsrv_MlSource_VTuner1 = 0x0B,
+    mlsrv_MlSource_VTape = 0x14,
+    mlsrv_MlSource_VTape1 = 0x15,
+    mlsrv_MlSource_VTape2 = 0x16,
+    mlsrv_MlSource_VSat = 0x1E,
+    mlsrv_MlSource_VSat1 = 0x1F,
+    mlsrv_MlSource_VCd = 0x28,
+    mlsrv_MlSource_VCd1 = 0x29,
+    mlsrv_MlSource_VCd2 = 0x2A,
+    mlsrv_MlSource_VAux = 0x32,
+    mlsrv_MlSource_VAux1 = 0x33,
+    mlsrv_MlSource_VCamera = 0x3C,
+    mlsrv_MlSource_VCamcorder = 0x3D,
+    mlsrv_MlSource_VDoorCamera = 0x3E,
+    mlsrv_MlSource_VPc = 0x46,
+    mlsrv_MlSource_VPc1 = 0x47,
+    mlsrv_MlSource_ATuner = 0x6E,
+    mlsrv_MlSource_ATuner1 = 0x6F,
+    mlsrv_MlSource_ATape = 0x78,
+    mlsrv_MlSource_ATape1 = 0x79,
+    mlsrv_MlSource_NMusic = 0x7A,
+    mlsrv_MlSource_ACd = 0x8C,
+    mlsrv_MlSource_ACd1 = 0x8D,
+    mlsrv_MlSource_AAux = 0x96,
+    mlsrv_MlSource_AAux1 = 0x97,
+    mlsrv_MlSource_APhono = 0xA0,
+    mlsrv_MlSource_NRadio = 0xA1,
+    mlsrv_MlSource_SubAll = 0xFF
+};
+
+/* MlPayload (MLsrvTyp) */
+typedef uint16_t mlsrv_MlPayload;
+enum
+{
+    mlsrv_MlPayload_MasterPresent = 0x0004,
+    mlsrv_MlPayload_StatusText = 0x0006,
+    mlsrv_MlPayload_AudioLinkLog = 0x0008,
+    mlsrv_MlPayload_Beo4Key = 0x000D,
+    mlsrv_MlPayload_StandbySoft = 0x0010,
+    mlsrv_MlPayload_StandbyHard = 0x0011,
+    mlsrv_MlPayload_IrSimulLow = 0x0020,
+    mlsrv_MlPayload_ActiveSourceLog = 0x0030,
+    mlsrv_MlPayload_PlayTimer = 0x003C,
+    mlsrv_MlPayload_LinkConnectStatus = 0x0044,
+    mlsrv_MlPayload_SourceRequest = 0x0045,
+    mlsrv_MlPayload_PriSystemStatus = 0x0082,
+    mlsrv_MlPayload_SourceStatus = 0x0087
+};
+
+/* LinkConnectState (MLsrvTyp) */
+typedef uint8_t mlsrv_LinkConnectState;
+enum
+{
+    mlsrv_LinkConnectState_Disconnect = 0x03,
+    mlsrv_LinkConnectState_Connected = 0x05,
+    mlsrv_LinkConnectState_Replaced = 0x07,
+    mlsrv_LinkConnectState_Rejected = 0x09
+};
+
+/* SoundSwSource (MLsrvTyp) */
+typedef uint8_t mlsrv_SoundSwSource;
+enum
+{
+    mlsrv_SoundSwSource_Off = 0x00,
+    mlsrv_SoundSwSource_PcInput = 0x01,
+    mlsrv_SoundSwSource_Mix = 0x03,
+    mlsrv_SoundSwSource_MasterLink = 0x04
+};
+
+/* Beo4Key (MLsrvTyp) */
+typedef uint8_t mlsrv_Beo4Key;
+enum
+{
+    mlsrv_Beo4Key_Standby = 0x0C,
+    mlsrv_Beo4Key_Mute = 0x0D,
+    mlsrv_Beo4Key_Rewind = 0x32,
+    mlsrv_Beo4Key_Wind = 0x34,
+    mlsrv_Beo4Key_Play = 0x35,
+    mlsrv_Beo4Key_Stop = 0x36,
+    mlsrv_Beo4Key_Language = 0x46,
+    mlsrv_Beo4Key_Exit = 0x7F,
+    mlsrv_Beo4Key_Tv = 0x80,
+    mlsrv_Beo4Key_Radio = 0x81,
+    mlsrv_Beo4Key_VAux = 0x82,
+    mlsrv_Beo4Key_AAux = 0x83,
+    mlsrv_Beo4Key_VTape = 0x85,
+    mlsrv_Beo4Key_Dvd = 0x86,
+    mlsrv_Beo4Key_Sat = 0x8A,
+    mlsrv_Beo4Key_DoorCam = 0x8D,
+    mlsrv_Beo4Key_ATape = 0x91,
+    mlsrv_Beo4Key_Cd = 0x92,
+    mlsrv_Beo4Key_NRadio = 0x93,
+    mlsrv_Beo4Key_NMusic = 0x94,
+    mlsrv_Beo4Key_Random = 0xC1,
+    mlsrv_Beo4Key_Yellow = 0xD4,
+    mlsrv_Beo4Key_Green = 0xD5,
+    mlsrv_Beo4Key_Blue = 0xD8,
+    mlsrv_Beo4Key_Red = 0xD9
+};
+
+/* UsbService (usbdvtp) */
+typedef uint8_t mlsrv_UsbService;
+enum
+{
+    mlsrv_UsbService_Inf = 0x00,
+    mlsrv_UsbService_Rd = 0x20,
+    mlsrv_UsbService_Rds = 0x40,
+    mlsrv_UsbService_Str = 0x80,
+    mlsrv_UsbService_Stp = 0xA0,
+    mlsrv_UsbService_Wr = 0xE0
+};
+
+/* UsbObject (usbdvtp) */
+typedef uint8_t mlsrv_UsbObject;
+enum
+{
+    mlsrv_UsbObject_Ml = 0x00,
+    mlsrv_UsbObject_MlStatus = 0x01,
+    mlsrv_UsbObject_Ir = 0x02,
+    mlsrv_UsbObject_Sound = 0x03,
+    mlsrv_UsbObject_Key = 0x04,
+    mlsrv_UsbObject_SoundSw = 0x05,
+    mlsrv_UsbObject_HeadPhoneSwitch = 0x06,
+    mlsrv_UsbObject_Device = 0x07,
+    mlsrv_UsbObject_Regs = 0x08,
+    mlsrv_UsbObject_Versions = 0x09,
+    mlsrv_UsbObject_PowerLink = 0x0A,
+    mlsrv_UsbObject_Volume = 0x0B,
+    mlsrv_UsbObject_Bass = 0x0C,
+    mlsrv_UsbObject_Treble = 0x0D,
+    mlsrv_UsbObject_Balance = 0x0E,
+    mlsrv_UsbObject_Loudness = 0x0F,
+    mlsrv_UsbObject_Flash = 0x10,
+    mlsrv_UsbObject_Debug = 0x11,
+    mlsrv_UsbObject_HeadPhoneMute = 0x12,
+    mlsrv_UsbObject_DeviceId = 0x13,
+    mlsrv_UsbObject_FlashExtended = 0x14,
+    mlsrv_UsbObject_PowerState = 0x15,
+    mlsrv_UsbObject_Option = 0x16,
+    mlsrv_UsbObject_FanControl = 0x19,
+    mlsrv_UsbObject_PlLinkData = 0x1A,
+    mlsrv_UsbObject_FanStatus = 0x1C,
+    mlsrv_UsbObject_UserSound = 0x1D
+};
+
 /* ---- TMLServerBaseComponent (MLsrvBas) ---- */
 typedef void (*mlsrv_TMLServerBaseComponent_OnDebug_cb)(void* context, mlsrv_Object* arg0, const char* arg1);
 MLSRV_API void mlsrv_TMLServerBaseComponent_SetDebug(mlsrv_TMLServerBaseComponent* self, int value);
@@ -142,6 +348,42 @@ MLSRV_API int mlsrv_TMLServerBaseComponent_get_DebugTimeStamp(mlsrv_TMLServerBas
 MLSRV_API void mlsrv_TMLServerBaseComponent_set_DebugTimeStamp(mlsrv_TMLServerBaseComponent* self, int value);
 
 /* ---- TMLServerBaseComponentWithState : TMLServerBaseComponent (MLsrvBas) ---- */
+#define mlsrv_TMLServerBaseComponentWithState_cStateIdle 0
+#define mlsrv_TMLServerBaseComponentWithState_cStateSourceSelect 1
+#define mlsrv_TMLServerBaseComponentWithState_cStateSourceUnselect 2
+#define mlsrv_TMLServerBaseComponentWithState_cStateListenIn 3
+#define mlsrv_TMLServerBaseComponentWithState_cStateSourceControl 4
+#define mlsrv_TMLServerBaseComponentWithState_cStateRealHardStandby 5
+#define mlsrv_TMLServerBaseComponentWithState_cStateHardStandby 6
+#define mlsrv_TMLServerBaseComponentWithState_cStateSoftStandby 7
+#define mlsrv_TMLServerBaseComponentWithState_cStateAllStandby 8
+#define mlsrv_TMLServerBaseComponentWithState_cStateShutDown 9
+#define mlsrv_TMLServerBaseComponentWithState_cSubStateIdle 0
+#define mlsrv_TMLServerBaseComponentWithState_cSubStateKeyTransfer 1
+#define mlsrv_TMLServerBaseComponentWithState_cSubStateMasterExist 2
+#define mlsrv_TMLServerBaseComponentWithState_cSubStateLinkLogQuery 3
+#define mlsrv_TMLServerBaseComponentWithState_cSubStateActiveSourceLogQuery 4
+#define mlsrv_TMLServerBaseComponentWithState_cSubStateWaitLCSresult 5
+#define mlsrv_TMLServerBaseComponentWithState_cSubStateWaitUpdSrcUsers 6
+#define mlsrv_TMLServerBaseComponentWithState_cSubStateDisconnectListeners 7
+#define mlsrv_TMLServerBaseComponentWithState_cActionBegin 0
+#define mlsrv_TMLServerBaseComponentWithState_cActionKeyGranted 1
+#define mlsrv_TMLServerBaseComponentWithState_cActionKeyDenied 2
+#define mlsrv_TMLServerBaseComponentWithState_cActionMasterExist 3
+#define mlsrv_TMLServerBaseComponentWithState_cActionMasterNoExist 4
+#define mlsrv_TMLServerBaseComponentWithState_cActionLinkLogReady 5
+#define mlsrv_TMLServerBaseComponentWithState_cActionLinkLogFail 6
+#define mlsrv_TMLServerBaseComponentWithState_cActionActiveSourceLogReady 7
+#define mlsrv_TMLServerBaseComponentWithState_cActionActiveSourceLogFail 8
+#define mlsrv_TMLServerBaseComponentWithState_cActionLCSSuccess 9
+#define mlsrv_TMLServerBaseComponentWithState_cActionLCSLocked 10
+#define mlsrv_TMLServerBaseComponentWithState_cActionLCSFail 11
+#define mlsrv_TMLServerBaseComponentWithState_cActionUSUSuccess 12
+#define mlsrv_TMLServerBaseComponentWithState_cActionUSUFail 13
+#define mlsrv_TMLServerBaseComponentWithState_cActionDisconnectNext 14
+#define mlsrv_TMLServerBaseComponentWithState_cActionDisconnectFail 15
+#define mlsrv_TMLServerBaseComponentWithState_cActionRecordLock 16
+#define mlsrv_TMLServerBaseComponentWithState_StateNames { "Idle", "SourceSelect", "SourceUnselect", "ListenIn", "SourceControl", "RealHardStandby", "HardStandby", "SoftStandby", "AllStandby", "ShutDown" }
 typedef void (*mlsrv_TMLServerBaseComponentWithState_OnStateChange_cb)(void* context, mlsrv_Object* arg0);
 MLSRV_API void mlsrv_TMLServerBaseComponentWithState_SetState(mlsrv_TMLServerBaseComponentWithState* self, uint8_t state, uint8_t subState);
 MLSRV_API void mlsrv_TMLServerBaseComponentWithState_Trigger(mlsrv_TMLServerBaseComponentWithState* self, uint8_t action, uint8_t a, uint8_t b, uint8_t c);
@@ -157,6 +399,7 @@ typedef void (*mlsrv_TMLServerBaseObject_OnDebug_cb)(void* context, mlsrv_Object
 MLSRV_API void mlsrv_TMLServerBaseObject_SetDebug(mlsrv_TMLServerBaseObject* self, int value);
 MLSRV_API void mlsrv_TMLServerBaseObject_SetDebugAll(mlsrv_TMLServerBaseObject* self, int value);
 MLSRV_API void mlsrv_TMLServerBaseObject_DWriteLn(mlsrv_TMLServerBaseObject* self, const char* text);
+MLSRV_API void mlsrv_TMLServerBaseObject_Destroy(mlsrv_TMLServerBaseObject* self);
 MLSRV_API void mlsrv_TMLServerBaseObject_OnDebug(mlsrv_TMLServerBaseObject* self, mlsrv_TMLServerBaseObject_OnDebug_cb callback, void* context);
 MLSRV_API int32_t mlsrv_TMLServerBaseObject_get_Name(mlsrv_TMLServerBaseObject* self, char* buffer, int32_t size);
 MLSRV_API int mlsrv_TMLServerBaseObject_get_Debug(mlsrv_TMLServerBaseObject* self);
@@ -166,6 +409,8 @@ MLSRV_API void mlsrv_TMLServerBaseObject_set_DebugTimeStamp(mlsrv_TMLServerBaseO
 
 /* ---- TMLserverStateStack (MLsrvSSK) ---- */
 typedef void (*mlsrv_TMLserverStateStack_OnTimeout_cb)(void* context, mlsrv_Object* arg0);
+MLSRV_API mlsrv_TMLserverStateStack* mlsrv_TMLserverStateStack_Create(mlsrv_THWpostOffice* postOffice);
+MLSRV_API void mlsrv_TMLserverStateStack_Destroy(mlsrv_TMLserverStateStack* self);
 MLSRV_API void mlsrv_TMLserverStateStack_Register(mlsrv_TMLserverStateStack* self, mlsrv_TMLServerBaseComponentWithState* component);
 MLSRV_API void mlsrv_TMLserverStateStack_Push(mlsrv_TMLserverStateStack* self, const mlsrv_TStateRecord* record);
 MLSRV_API void mlsrv_TMLserverStateStack_PushFront(mlsrv_TMLserverStateStack* self, const mlsrv_TStateRecord* record);
@@ -180,13 +425,24 @@ MLSRV_API int mlsrv_TMLserverStateStack_get_Enabled(mlsrv_TMLserverStateStack* s
 MLSRV_API void mlsrv_TMLserverStateStack_set_Enabled(mlsrv_TMLserverStateStack* self, int value);
 MLSRV_API int32_t mlsrv_TMLserverStateStack_get_Timeout(mlsrv_TMLserverStateStack* self);
 MLSRV_API void mlsrv_TMLserverStateStack_set_Timeout(mlsrv_TMLserverStateStack* self, int32_t value);
-MLSRV_API int32_t mlsrv_TMLserverStateStack_get_Queue(mlsrv_TMLserverStateStack* self, mlsrv_TStateRecord* buffer, int32_t size);
 
 /* ---- TTimer (ExtCtrls) ---- */
+typedef void (*mlsrv_TTimer_OnTimer_cb)(void* context);
 MLSRV_API void mlsrv_TTimer_ProcessTimers(int64_t now);
+MLSRV_API mlsrv_TTimer* mlsrv_TTimer_Create(void);
+MLSRV_API void mlsrv_TTimer_Destroy(mlsrv_TTimer* self);
+MLSRV_API int32_t mlsrv_TTimer_get_Interval(mlsrv_TTimer* self);
+MLSRV_API void mlsrv_TTimer_set_Interval(mlsrv_TTimer* self, int32_t value);
+MLSRV_API int mlsrv_TTimer_get_Enabled(mlsrv_TTimer* self);
+MLSRV_API void mlsrv_TTimer_set_Enabled(mlsrv_TTimer* self, int value);
+MLSRV_API int32_t mlsrv_TTimer_get_Tag(mlsrv_TTimer* self);
+MLSRV_API void mlsrv_TTimer_set_Tag(mlsrv_TTimer* self, int32_t value);
+MLSRV_API void mlsrv_TTimer_OnTimer(mlsrv_TTimer* self, mlsrv_TTimer_OnTimer_cb callback, void* context);
 MLSRV_API int mlsrv_TTimer_get_NextDue(int64_t* value);
 
 /* ---- TMLserverSettings (MLsrvAdm) ---- */
+#define mlsrv_TMLserverSettings_BeoLinkPC "SOFTWARE\\Bang & Olufsen\\BeoLink PC"
+#define mlsrv_TMLserverSettings_BeoLinkMedia "Software\\Bang & Olufsen\\BeoLinkMedia"
 typedef void (*mlsrv_TMLserverSettings_OnWriteInteger_cb)(void* context, const char* arg0, const char* arg1, int32_t arg2);
 typedef void (*mlsrv_TMLserverSettings_OnWriteBinary_cb)(void* context, const char* arg0, const char* arg1, const uint8_t* arg2, int32_t arg2Length);
 MLSRV_API void mlsrv_TMLserverSettings_Load(mlsrv_TMLserverSettings* self, const char* key, const char* name, int32_t value);
@@ -204,6 +460,10 @@ MLSRV_API void mlsrv_TMLserverSettings_OnWriteInteger(mlsrv_TMLserverSettings* s
 MLSRV_API void mlsrv_TMLserverSettings_OnWriteBinary(mlsrv_TMLserverSettings* self, mlsrv_TMLserverSettings_OnWriteBinary_cb callback, void* context);
 
 /* ---- TMLserverAdmin : TMLServerBaseComponentWithState (MLsrvAdm) ---- */
+#define mlsrv_TMLserverAdmin_cAdminStarting 0
+#define mlsrv_TMLserverAdmin_cAdminRunning 1
+#define mlsrv_TMLserverAdmin_cAdminStopping 2
+#define mlsrv_TMLserverAdmin_cAdminStopped 3
 typedef void (*mlsrv_TMLserverAdmin_OnStarted_cb)(void* context, mlsrv_Object* arg0);
 typedef void (*mlsrv_TMLserverAdmin_OnStopped_cb)(void* context, mlsrv_Object* arg0);
 typedef void (*mlsrv_TMLserverAdmin_OnBeforeIR_cb)(void* context, mlsrv_Object* arg0);
@@ -283,6 +543,7 @@ typedef void (*mlsrv_THWpostOffice_OnRegsDebug_cb)(void* context, mlsrv_Object* 
 typedef void (*mlsrv_THWpostOffice_OnDeviceID_cb)(void* context, mlsrv_Object* arg0, uint32_t arg1);
 typedef void (*mlsrv_THWpostOffice_OnFanStatus_cb)(void* context, mlsrv_Object* arg0, const uint8_t* arg1, int32_t arg1Length);
 typedef void (*mlsrv_THWpostOffice_OnWarning_cb)(void* context, mlsrv_Object* arg0, int32_t arg1, const char* arg2);
+MLSRV_API mlsrv_THWpostOffice* mlsrv_THWpostOffice_Create(int debug, int debugAll, int useUsb, int useGrayBox, uint16_t delayInitialise, uint8_t konst1, uint8_t lastLegalAdr, uint8_t systemConfiguration);
 MLSRV_API uint8_t mlsrv_THWpostOffice_GetNodeAddress(mlsrv_THWpostOffice* self);
 MLSRV_API void mlsrv_THWpostOffice_TransmitRaw(mlsrv_THWpostOffice* self, uint8_t serviceObject, const uint8_t* data, int32_t dataLength);
 MLSRV_API void mlsrv_THWpostOffice_Transmit(mlsrv_THWpostOffice* self, uint8_t service, uint8_t obj, const uint8_t* data, int32_t dataLength);
@@ -292,6 +553,7 @@ MLSRV_API void mlsrv_THWpostOffice_LogOffFromHardware(mlsrv_THWpostOffice* self)
 MLSRV_API void mlsrv_THWpostOffice_Warning(mlsrv_THWpostOffice* self, mlsrv_Object* sender, int32_t code, const char* text);
 MLSRV_API void mlsrv_THWpostOffice_SetInitialised(mlsrv_THWpostOffice* self, int value);
 MLSRV_API void mlsrv_THWpostOffice_Destroy(mlsrv_THWpostOffice* self);
+MLSRV_API void mlsrv_THWpostOffice_SimulateErrors(mlsrv_THWpostOffice* self, int32_t flashFileErrors, int32_t flashErrors);
 MLSRV_API void mlsrv_THWpostOffice_OnInitChanged(mlsrv_THWpostOffice* self, mlsrv_THWpostOffice_OnInitChanged_cb callback, void* context);
 MLSRV_API void mlsrv_THWpostOffice_OnMLstateChange(mlsrv_THWpostOffice* self, mlsrv_THWpostOffice_OnMLstateChange_cb callback, void* context);
 MLSRV_API void mlsrv_THWpostOffice_OnNodeAdrChange(mlsrv_THWpostOffice* self, mlsrv_THWpostOffice_OnNodeAdrChange_cb callback, void* context);
@@ -325,7 +587,7 @@ typedef void (*mlsrv_TUSBMLproxy_OnMLstateChange_cb)(void* context, mlsrv_Object
 typedef void (*mlsrv_TUSBMLproxy_OnNodeAdrChange_cb)(void* context, mlsrv_Object* arg0);
 typedef void (*mlsrv_TUSBMLproxy_OnConnectedChange_cb)(void* context, mlsrv_Object* arg0);
 typedef void (*mlsrv_TUSBMLproxy_OnReceive_cb)(void* context, mlsrv_Object* arg0, uint8_t arg1, const uint8_t* arg2, int32_t arg2Length);
-typedef void (*mlsrv_TUSBMLproxy_Telegram_cb)(void* context, const char* arg0, const uint8_t* arg1, int32_t arg1Length);
+typedef void (*mlsrv_TUSBMLproxy_OnFlashStopAck_cb)(void* context, mlsrv_Object* arg0);
 MLSRV_API void mlsrv_TUSBMLproxy_TransmitRaw(mlsrv_TUSBMLproxy* self, uint8_t serviceObject, const uint8_t* data, int32_t dataLength);
 MLSRV_API void mlsrv_TUSBMLproxy_Transmit(mlsrv_TUSBMLproxy* self, uint8_t service, uint8_t obj, const uint8_t* data, int32_t dataLength);
 MLSRV_API void mlsrv_TUSBMLproxy_SimulateReceive(mlsrv_TUSBMLproxy* self, const uint8_t* frame, int32_t frameLength);
@@ -341,8 +603,9 @@ MLSRV_API void mlsrv_TUSBMLproxy_OnMLstateChange(mlsrv_TUSBMLproxy* self, mlsrv_
 MLSRV_API void mlsrv_TUSBMLproxy_OnNodeAdrChange(mlsrv_TUSBMLproxy* self, mlsrv_TUSBMLproxy_OnNodeAdrChange_cb callback, void* context);
 MLSRV_API void mlsrv_TUSBMLproxy_OnConnectedChange(mlsrv_TUSBMLproxy* self, mlsrv_TUSBMLproxy_OnConnectedChange_cb callback, void* context);
 MLSRV_API void mlsrv_TUSBMLproxy_OnReceive(mlsrv_TUSBMLproxy* self, mlsrv_TUSBMLproxy_OnReceive_cb callback, void* context);
-MLSRV_API void mlsrv_TUSBMLproxy_Telegram(mlsrv_TUSBMLproxy* self, mlsrv_TUSBMLproxy_Telegram_cb callback, void* context);
+MLSRV_API void mlsrv_TUSBMLproxy_OnFlashStopAck(mlsrv_TUSBMLproxy* self, mlsrv_TUSBMLproxy_OnFlashStopAck_cb callback, void* context);
 MLSRV_API mlsrv_TMLServerWDM* mlsrv_TUSBMLproxy_get_WDM(mlsrv_TUSBMLproxy* self);
+MLSRV_API mlsrv_TBLactiveFlash* mlsrv_TUSBMLproxy_get_Flash(mlsrv_TUSBMLproxy* self);
 MLSRV_API uint16_t mlsrv_TUSBMLproxy_get_FirmSWver(mlsrv_TUSBMLproxy* self);
 MLSRV_API uint8_t mlsrv_TUSBMLproxy_get_VersionByte5(mlsrv_TUSBMLproxy* self);
 MLSRV_API uint8_t mlsrv_TUSBMLproxy_get_BLHWVersion(mlsrv_TUSBMLproxy* self);
@@ -364,9 +627,23 @@ MLSRV_API int32_t mlsrv_TUSBMLproxy_get_InfUnsuspendDelay(mlsrv_TUSBMLproxy* sel
 MLSRV_API void mlsrv_TUSBMLproxy_set_InfUnsuspendDelay(mlsrv_TUSBMLproxy* self, int32_t value);
 MLSRV_API int mlsrv_TUSBMLproxy_get_Connected(mlsrv_TUSBMLproxy* self);
 
+/* ---- TBLactiveFlash : TMLServerBaseObject (HWpstOfc) ---- */
+typedef void (*mlsrv_TBLactiveFlash_OnMessage_cb)(void* context, mlsrv_Object* arg0, const char* arg1);
+typedef void (*mlsrv_TBLactiveFlash_OnError_cb)(void* context, mlsrv_Object* arg0, uint8_t arg1);
+typedef int (*mlsrv_TBLactiveFlash_set_OnFlashEnd_cb)(void* context, mlsrv_Object* arg0, int32_t arg1);
+MLSRV_API void mlsrv_TBLactiveFlash_FlashHex(mlsrv_TBLactiveFlash* self, const char* fileName, uint16_t baseAddress, int extended);
+MLSRV_API void mlsrv_TBLactiveFlash_FlashCancel(mlsrv_TBLactiveFlash* self);
+MLSRV_API void mlsrv_TBLactiveFlash_OnMessage(mlsrv_TBLactiveFlash* self, mlsrv_TBLactiveFlash_OnMessage_cb callback, void* context);
+MLSRV_API void mlsrv_TBLactiveFlash_OnError(mlsrv_TBLactiveFlash* self, mlsrv_TBLactiveFlash_OnError_cb callback, void* context);
+MLSRV_API void mlsrv_TBLactiveFlash_set_OnFlashEnd(mlsrv_TBLactiveFlash* self, mlsrv_TBLactiveFlash_set_OnFlashEnd_cb callback, void* context);
+
 /* ---- TMLServerWDM : TMLServerBaseObject (HWpstOfc) ---- */
+#define mlsrv_TMLServerWDM_VendorId 0x0CD4
+#define mlsrv_TMLServerWDM_ProductId 0x0101
 typedef void (*mlsrv_TMLServerWDM_OnReceive_cb)(void* context, mlsrv_Object* arg0, const uint8_t* arg1, int32_t arg1Length);
 typedef void (*mlsrv_TMLServerWDM_OnDeviceChange_cb)(void* context, mlsrv_Object* arg0);
+MLSRV_API mlsrv_TMLServerWDM* mlsrv_TMLServerWDM_Create(void);
+MLSRV_API void mlsrv_TMLServerWDM_Destroy(mlsrv_TMLServerWDM* self);
 MLSRV_API void mlsrv_TMLServerWDM_SetConnected(mlsrv_TMLServerWDM* self, int value);
 MLSRV_API int32_t mlsrv_TMLServerWDM_Write(mlsrv_TMLServerWDM* self, const uint8_t* data, int32_t dataLength);
 MLSRV_API void mlsrv_TMLServerWDM_OnReceive(mlsrv_TMLServerWDM* self, mlsrv_TMLServerWDM_OnReceive_cb callback, void* context);
@@ -375,6 +652,8 @@ MLSRV_API int mlsrv_TMLServerWDM_get_Connected(mlsrv_TMLServerWDM* self);
 
 /* ---- TMLsystem (MLsystem) ---- */
 typedef void (*mlsrv_TMLsystem_OnCrashDump_cb)(void* context, mlsrv_Object* arg0);
+MLSRV_API mlsrv_TMLsystem* mlsrv_TMLsystem_Create(int standbyDebug, mlsrv_THWpostOffice* postOffice, mlsrv_TMLserverStateStack* stateStack, int32_t systemConfiguration, int disablePCNavigator, int fKeyBox, mlsrv_TMLserverSettings* registry);
+MLSRV_API void mlsrv_TMLsystem_Destroy(mlsrv_TMLsystem* self);
 MLSRV_API void mlsrv_TMLsystem_TGprocess(mlsrv_TMLsystem* self, const uint8_t* tg, int32_t tgLength);
 MLSRV_API void mlsrv_TMLsystem_IRprocess(mlsrv_TMLsystem* self, const uint8_t* ir, int32_t irLength);
 MLSRV_API int mlsrv_TMLsystem_AcceptAddr(mlsrv_TMLsystem* self, uint8_t adr, int allowAll, int allowAllSourceUsers);
@@ -389,7 +668,6 @@ MLSRV_API void mlsrv_TMLsystem_set_LocalTVavailable(mlsrv_TMLsystem* self, int v
 MLSRV_API int mlsrv_TMLsystem_get_ForceType2connections(mlsrv_TMLsystem* self);
 MLSRV_API void mlsrv_TMLsystem_set_ForceType2connections(mlsrv_TMLsystem* self, int value);
 MLSRV_API int mlsrv_TMLsystem_get_DisablePCNavigator(mlsrv_TMLsystem* self);
-MLSRV_API uint8_t mlsrv_TMLsystem_get_InternetSwitch(mlsrv_TMLsystem* self);
 MLSRV_API mlsrv_THWpostOffice* mlsrv_TMLsystem_get_PostOffice(mlsrv_TMLsystem* self);
 MLSRV_API mlsrv_TMLserverStateStack* mlsrv_TMLsystem_get_StateStack(mlsrv_TMLsystem* self);
 MLSRV_API mlsrv_TMasterExist* mlsrv_TMLsystem_get_MasterExist(mlsrv_TMLsystem* self);
@@ -401,6 +679,7 @@ MLSRV_API uint8_t mlsrv_TMLsystem_get_Node(mlsrv_TMLsystem* self);
 
 /* ---- TMasterExist (MLsystem) ---- */
 typedef void (*mlsrv_TMasterExist_OnPCscreenExist_cb)(void* context, mlsrv_Object* arg0, uint8_t arg1);
+MLSRV_API void mlsrv_TMasterExist_Destroy(mlsrv_TMasterExist* self);
 MLSRV_API void mlsrv_TMasterExist_TGprocess(mlsrv_TMasterExist* self, const uint8_t* tg, int32_t tgLength);
 MLSRV_API void mlsrv_TMasterExist_SendProductInfo(mlsrv_TMasterExist* self);
 MLSRV_API void mlsrv_TMasterExist_OnPCscreenExist(mlsrv_TMasterExist* self, mlsrv_TMasterExist_OnPCscreenExist_cb callback, void* context);
@@ -412,12 +691,14 @@ MLSRV_API mlsrv_TMasterExistSL* mlsrv_TMasterExist_get_SL(mlsrv_TMasterExist* se
 
 /* ---- TUserMasterExistQuery : TMLServerBaseComponent (MLsystem) ---- */
 typedef void (*mlsrv_TUserMasterExistQuery_OnResult_cb)(void* context, mlsrv_Object* arg0, uint8_t arg1, int arg2, mlsrv_Object* arg3);
+MLSRV_API void mlsrv_TUserMasterExistQuery_Destroy(mlsrv_TUserMasterExistQuery* self);
 MLSRV_API void mlsrv_TUserMasterExistQuery_Result(mlsrv_TUserMasterExistQuery* self, uint8_t address, int exists);
 MLSRV_API void mlsrv_TUserMasterExistQuery_TGprocess(mlsrv_TUserMasterExistQuery* self, const uint8_t* tg, int32_t tgLength);
 MLSRV_API void mlsrv_TUserMasterExistQuery_Query(mlsrv_TUserMasterExistQuery* self, uint8_t address, mlsrv_Object* requester);
 MLSRV_API void mlsrv_TUserMasterExistQuery_OnResult(mlsrv_TUserMasterExistQuery* self, mlsrv_TUserMasterExistQuery_OnResult_cb callback, void* context);
 
 /* ---- TMasterExistQuery (MLsystem) ---- */
+MLSRV_API void mlsrv_TMasterExistQuery_Destroy(mlsrv_TMasterExistQuery* self);
 MLSRV_API void mlsrv_TMasterExistQuery_TGprocess(mlsrv_TMasterExistQuery* self, const uint8_t* tg, int32_t tgLength);
 MLSRV_API void mlsrv_TMasterExistQuery_Query(mlsrv_TMasterExistQuery* self, mlsrv_TMLServerBaseComponent* requester);
 MLSRV_API uint8_t mlsrv_TMasterExistQuery_get_Destination(mlsrv_TMasterExistQuery* self);
@@ -425,15 +706,18 @@ MLSRV_API int32_t mlsrv_TMasterExistQuery_get_Timeout(mlsrv_TMasterExistQuery* s
 MLSRV_API void mlsrv_TMasterExistQuery_set_Timeout(mlsrv_TMasterExistQuery* self, int32_t value);
 
 /* ---- TMasterExistServe (MLsystem) ---- */
+MLSRV_API void mlsrv_TMasterExistServe_Destroy(mlsrv_TMasterExistServe* self);
 MLSRV_API void mlsrv_TMasterExistServe_TGprocess(mlsrv_TMasterExistServe* self, const uint8_t* tg, int32_t tgLength);
 
 /* ---- TMasterExistSL (MLsystem) ---- */
+MLSRV_API void mlsrv_TMasterExistSL_Destroy(mlsrv_TMasterExistSL* self);
 MLSRV_API void mlsrv_TMasterExistSL_TGprocess(mlsrv_TMasterExistSL* self, const uint8_t* tg, int32_t tgLength);
 MLSRV_API int32_t mlsrv_TMasterExistSL_Answer96aTelegram(uint8_t destination, uint8_t sender, uint8_t* buffer, int32_t size);
 MLSRV_API int32_t mlsrv_TMasterExistSL_Answer96bTelegram(uint8_t destination, uint8_t sender, uint8_t* buffer, int32_t size);
 
 /* ---- TFunctionKey (MLsystem) ---- */
 typedef void (*mlsrv_TFunctionKey_OnChange_cb)(void* context, mlsrv_Object* arg0);
+MLSRV_API void mlsrv_TFunctionKey_Destroy(mlsrv_TFunctionKey* self);
 MLSRV_API void mlsrv_TFunctionKey_TGprocess(mlsrv_TFunctionKey* self, const uint8_t* tg, int32_t tgLength);
 MLSRV_API void mlsrv_TFunctionKey_RequestKey(mlsrv_TFunctionKey* self, mlsrv_TMLServerBaseComponent* applicant);
 MLSRV_API void mlsrv_TFunctionKey_ReleaseKey(mlsrv_TFunctionKey* self, mlsrv_TMLServerBaseComponent* applicant);
@@ -442,16 +726,17 @@ MLSRV_API void mlsrv_TFunctionKey_OnChange(mlsrv_TFunctionKey* self, mlsrv_TFunc
 MLSRV_API int mlsrv_TFunctionKey_get_Box(mlsrv_TFunctionKey* self);
 MLSRV_API int mlsrv_TFunctionKey_get_KeyAtPC(mlsrv_TFunctionKey* self);
 MLSRV_API mlsrv_TMLServerBaseComponent* mlsrv_TFunctionKey_get_LocalKeyOwner(mlsrv_TFunctionKey* self);
-MLSRV_API int32_t mlsrv_TFunctionKey_get_Applicants(mlsrv_TFunctionKey* self, mlsrv_TMLServerBaseComponent** buffer, int32_t size);
 MLSRV_API int32_t mlsrv_TFunctionKey_get_Timeout(mlsrv_TFunctionKey* self);
 MLSRV_API void mlsrv_TFunctionKey_set_Timeout(mlsrv_TFunctionKey* self, int32_t value);
 
 /* ---- TAudioLinkLog (MLsystem) ---- */
+MLSRV_API void mlsrv_TAudioLinkLog_Destroy(mlsrv_TAudioLinkLog* self);
 MLSRV_API void mlsrv_TAudioLinkLog_TGprocess(mlsrv_TAudioLinkLog* self, const uint8_t* tg, int32_t tgLength);
 MLSRV_API mlsrv_TAudioLinkLogQuery* mlsrv_TAudioLinkLog_get_Query(mlsrv_TAudioLinkLog* self);
 MLSRV_API mlsrv_TAudioLinkLogServe* mlsrv_TAudioLinkLog_get_Serve(mlsrv_TAudioLinkLog* self);
 
 /* ---- TAudioLinkLogQuery (MLsystem) ---- */
+MLSRV_API void mlsrv_TAudioLinkLogQuery_Destroy(mlsrv_TAudioLinkLogQuery* self);
 MLSRV_API void mlsrv_TAudioLinkLogQuery_TGprocess(mlsrv_TAudioLinkLogQuery* self, const uint8_t* tg, int32_t tgLength);
 MLSRV_API void mlsrv_TAudioLinkLogQuery_RequestLinkLog(mlsrv_TAudioLinkLogQuery* self, mlsrv_TMLServerBaseComponent* requester, uint8_t destination);
 MLSRV_API int32_t mlsrv_TAudioLinkLogQuery_QueryTelegram(uint8_t destination, uint8_t node, int32_t systemConfiguration, uint8_t* buffer, int32_t size);
@@ -463,6 +748,7 @@ MLSRV_API void mlsrv_TAudioLinkLogQuery_set_Timeout(mlsrv_TAudioLinkLogQuery* se
 
 /* ---- TAudioLinkLogServe (MLsystem) ---- */
 typedef void (*mlsrv_TAudioLinkLogServe_OnChange_cb)(void* context, mlsrv_Object* arg0);
+MLSRV_API void mlsrv_TAudioLinkLogServe_Destroy(mlsrv_TAudioLinkLogServe* self);
 MLSRV_API void mlsrv_TAudioLinkLogServe_TGprocess(mlsrv_TAudioLinkLogServe* self, const uint8_t* tg, int32_t tgLength);
 MLSRV_API void mlsrv_TAudioLinkLogServe_Activate(mlsrv_TAudioLinkLogServe* self, uint8_t source, int recordLock, const int32_t* newListeners, int32_t newListenersCount);
 MLSRV_API void mlsrv_TAudioLinkLogServe_Deactivate(mlsrv_TAudioLinkLogServe* self, uint8_t destination, uint8_t sender);
@@ -481,12 +767,14 @@ MLSRV_API int mlsrv_TAudioLinkLogServe_get_Suspended(mlsrv_TAudioLinkLogServe* s
 
 /* ---- TStandby : TMLServerBaseComponentWithState (MLsystem) ---- */
 typedef void (*mlsrv_TStandby_OnResult_cb)(void* context, mlsrv_Object* arg0, int arg1);
+MLSRV_API void mlsrv_TStandby_Destroy(mlsrv_TStandby* self);
 MLSRV_API void mlsrv_TStandby_AllStandby(mlsrv_TStandby* self);
 MLSRV_API void mlsrv_TStandby_IRprocess(mlsrv_TStandby* self, const uint8_t* ir, int32_t irLength);
 MLSRV_API int32_t mlsrv_TStandby_Telegram(uint8_t sender, uint8_t* buffer, int32_t size);
 MLSRV_API void mlsrv_TStandby_OnResult(mlsrv_TStandby* self, mlsrv_TStandby_OnResult_cb callback, void* context);
 
 /* ---- TAutoClock : TMLServerBaseComponent (MLsystem) ---- */
+MLSRV_API void mlsrv_TAutoClock_Destroy(mlsrv_TAutoClock* self);
 MLSRV_API void mlsrv_TAutoClock_SetEnabled(mlsrv_TAutoClock* self, int value);
 MLSRV_API void mlsrv_TAutoClock_TGprocess(mlsrv_TAutoClock* self, const uint8_t* tg, int32_t tgLength);
 MLSRV_API void mlsrv_TAutoClock_RequestClock(mlsrv_TAutoClock* self);
@@ -505,6 +793,8 @@ typedef void (*mlsrv_TMLcentralSources_OnConnectionChange_cb)(void* context, mls
 typedef void (*mlsrv_TMLcentralSources_OnSelectRejected_cb)(void* context, mlsrv_Object* arg0, uint8_t arg1);
 typedef void (*mlsrv_TMLcentralSources_OnNetSourceReplaced_cb)(void* context, mlsrv_Object* arg0, uint8_t arg1);
 typedef void (*mlsrv_TMLcentralSources_OnSystemStatus_cb)(void* context, mlsrv_Object* arg0);
+MLSRV_API mlsrv_TMLcentralSources* mlsrv_TMLcentralSources_Create(uint8_t internetSwitch, mlsrv_TMLsystem* system);
+MLSRV_API void mlsrv_TMLcentralSources_Destroy(mlsrv_TMLcentralSources* self);
 MLSRV_API mlsrv_TMLgenericDevice* mlsrv_TMLcentralSources_FindByName(mlsrv_TMLcentralSources* self, const char* name);
 MLSRV_API mlsrv_TMLgenericDevice* mlsrv_TMLcentralSources_FindBySource(mlsrv_TMLcentralSources* self, uint8_t source);
 MLSRV_API void mlsrv_TMLcentralSources_TGprocess(mlsrv_TMLcentralSources* self, const uint8_t* tg, int32_t tgLength);
@@ -551,6 +841,7 @@ MLSRV_API int mlsrv_TMLcentralSources_get_OriginalCompatibility(mlsrv_TMLcentral
 MLSRV_API void mlsrv_TMLcentralSources_set_OriginalCompatibility(mlsrv_TMLcentralSources* self, int value);
 
 /* ---- TMLgenericDevice : TMLServerBaseComponentWithState (MLgenDev) ---- */
+#define mlsrv_TMLgenericDevice_ActivatorNames { "Unknown", "IR", "Timer", "Application" }
 typedef void (*mlsrv_TMLgenericDevice_OnActiveChange_cb)(void* context, mlsrv_Object* arg0);
 typedef void (*mlsrv_TMLgenericDevice_OnStatusChange_cb)(void* context, mlsrv_Object* arg0);
 typedef void (*mlsrv_TMLgenericDevice_OnMuteByMaster_cb)(void* context, mlsrv_Object* arg0, int arg1);
@@ -562,6 +853,8 @@ typedef void (*mlsrv_TMLgenericDevice_OnConnectionChange_cb)(void* context, mlsr
 typedef void (*mlsrv_TMLgenericDevice_OnNetSourceReplaced_cb)(void* context, mlsrv_Object* arg0, uint8_t arg1);
 typedef void (*mlsrv_TMLgenericDevice_OnSelectRejected_cb)(void* context, mlsrv_Object* arg0, uint8_t arg1);
 typedef void (*mlsrv_TMLgenericDevice_OnSystemStatus_cb)(void* context, mlsrv_Object* arg0);
+MLSRV_API mlsrv_TMLgenericDevice* mlsrv_TMLgenericDevice_Create(mlsrv_TMLcentralSources* owner, mlsrv_TMLsystem* system);
+MLSRV_API void mlsrv_TMLgenericDevice_Destroy(mlsrv_TMLgenericDevice* self);
 MLSRV_API void mlsrv_TMLgenericDevice_Reset(mlsrv_TMLgenericDevice* self, int notify);
 MLSRV_API void mlsrv_TMLgenericDevice_ActivateInternalState(mlsrv_TMLgenericDevice* self, const mlsrv_TStateRecord* record);
 MLSRV_API void mlsrv_TMLgenericDevice_Activate(mlsrv_TMLgenericDevice* self, uint8_t activator);
@@ -626,36 +919,64 @@ MLSRV_API int32_t mlsrv_TMLgenericDevice_get_Timeout(mlsrv_TMLgenericDevice* sel
 MLSRV_API void mlsrv_TMLgenericDevice_set_Timeout(mlsrv_TMLgenericDevice* self, int32_t value);
 
 /* ---- TMLlistenInDevice : TMLgenericDevice (MLgenDev) ---- */
+MLSRV_API mlsrv_TMLlistenInDevice* mlsrv_TMLlistenInDevice_Create(mlsrv_TMLcentralSources* owner, mlsrv_TMLsystem* system);
+MLSRV_API void mlsrv_TMLlistenInDevice_Destroy(mlsrv_TMLlistenInDevice* self);
 MLSRV_API void mlsrv_TMLlistenInDevice_ListenIn(mlsrv_TMLlistenInDevice* self, uint8_t activator);
 MLSRV_API int32_t mlsrv_TMLlistenInDevice_ActiveSourceTelegram(uint8_t destination, uint8_t sender, uint8_t* buffer, int32_t size);
 MLSRV_API int32_t mlsrv_TMLlistenInDevice_get_ActiveSourceTimeout(mlsrv_TMLlistenInDevice* self);
 MLSRV_API void mlsrv_TMLlistenInDevice_set_ActiveSourceTimeout(mlsrv_TMLlistenInDevice* self, int32_t value);
 
 /* ---- TMLradioDevice : TMLgenericDevice (MLsysDev) ---- */
+MLSRV_API mlsrv_TMLradioDevice* mlsrv_TMLradioDevice_Create(mlsrv_TMLcentralSources* owner, mlsrv_TMLsystem* system);
+MLSRV_API void mlsrv_TMLradioDevice_Destroy(mlsrv_TMLradioDevice* self);
 
 /* ---- TMLcdDevice : TMLgenericDevice (MLsysDev) ---- */
+MLSRV_API mlsrv_TMLcdDevice* mlsrv_TMLcdDevice_Create(mlsrv_TMLcentralSources* owner, mlsrv_TMLsystem* system);
+MLSRV_API void mlsrv_TMLcdDevice_Destroy(mlsrv_TMLcdDevice* self);
 
 /* ---- TMLatapeDevice : TMLgenericDevice (MLsysDev) ---- */
+MLSRV_API mlsrv_TMLatapeDevice* mlsrv_TMLatapeDevice_Create(mlsrv_TMLcentralSources* owner, mlsrv_TMLsystem* system);
+MLSRV_API void mlsrv_TMLatapeDevice_Destroy(mlsrv_TMLatapeDevice* self);
 
 /* ---- TMLtvDevice : TMLgenericDevice (MLsysDev) ---- */
+MLSRV_API mlsrv_TMLtvDevice* mlsrv_TMLtvDevice_Create(mlsrv_TMLcentralSources* owner, mlsrv_TMLsystem* system);
+MLSRV_API void mlsrv_TMLtvDevice_Destroy(mlsrv_TMLtvDevice* self);
 
 /* ---- TMLvtapeDevice : TMLgenericDevice (MLsysDev) ---- */
+MLSRV_API mlsrv_TMLvtapeDevice* mlsrv_TMLvtapeDevice_Create(mlsrv_TMLcentralSources* owner, mlsrv_TMLsystem* system);
+MLSRV_API void mlsrv_TMLvtapeDevice_Destroy(mlsrv_TMLvtapeDevice* self);
 
 /* ---- TMLvtape2Device : TMLgenericDevice (MLsysDev) ---- */
+MLSRV_API mlsrv_TMLvtape2Device* mlsrv_TMLvtape2Device_Create(mlsrv_TMLcentralSources* owner, mlsrv_TMLsystem* system);
+MLSRV_API void mlsrv_TMLvtape2Device_Destroy(mlsrv_TMLvtape2Device* self);
 
 /* ---- TMLvauxDevice : TMLgenericDevice (MLsysDev) ---- */
+MLSRV_API mlsrv_TMLvauxDevice* mlsrv_TMLvauxDevice_Create(mlsrv_TMLcentralSources* owner, mlsrv_TMLsystem* system);
+MLSRV_API void mlsrv_TMLvauxDevice_Destroy(mlsrv_TMLvauxDevice* self);
 
 /* ---- TMLsatDevice : TMLgenericDevice (MLsysDev) ---- */
+MLSRV_API mlsrv_TMLsatDevice* mlsrv_TMLsatDevice_Create(mlsrv_TMLcentralSources* owner, mlsrv_TMLsystem* system);
+MLSRV_API void mlsrv_TMLsatDevice_Destroy(mlsrv_TMLsatDevice* self);
 
 /* ---- TMLnradioDevice : TMLgenericDevice (MLsysDev) ---- */
+MLSRV_API mlsrv_TMLnradioDevice* mlsrv_TMLnradioDevice_Create(mlsrv_TMLcentralSources* owner, mlsrv_TMLsystem* system);
+MLSRV_API void mlsrv_TMLnradioDevice_Destroy(mlsrv_TMLnradioDevice* self);
 
 /* ---- TMLnmusicDevice : TMLgenericDevice (MLsysDev) ---- */
+MLSRV_API mlsrv_TMLnmusicDevice* mlsrv_TMLnmusicDevice_Create(mlsrv_TMLcentralSources* owner, mlsrv_TMLsystem* system);
+MLSRV_API void mlsrv_TMLnmusicDevice_Destroy(mlsrv_TMLnmusicDevice* self);
 
 /* ---- TMLdvdDevice : TMLgenericDevice (MLsysDev) ---- */
+MLSRV_API mlsrv_TMLdvdDevice* mlsrv_TMLdvdDevice_Create(mlsrv_TMLcentralSources* owner, mlsrv_TMLsystem* system);
+MLSRV_API void mlsrv_TMLdvdDevice_Destroy(mlsrv_TMLdvdDevice* self);
 
 /* ---- TMLaauxDevice : TMLgenericDevice (MLsysDev) ---- */
+MLSRV_API mlsrv_TMLaauxDevice* mlsrv_TMLaauxDevice_Create(mlsrv_TMLcentralSources* owner, mlsrv_TMLsystem* system);
+MLSRV_API void mlsrv_TMLaauxDevice_Destroy(mlsrv_TMLaauxDevice* self);
 
 /* ---- TMLdoorCameraDevice : TMLgenericDevice (MLsysDev) ---- */
+MLSRV_API mlsrv_TMLdoorCameraDevice* mlsrv_TMLdoorCameraDevice_Create(mlsrv_TMLcentralSources* owner, mlsrv_TMLsystem* system);
+MLSRV_API void mlsrv_TMLdoorCameraDevice_Destroy(mlsrv_TMLdoorCameraDevice* self);
 
 /* ---- TPCgenericDevice : TMLServerBaseComponent (PCgenDev) ---- */
 typedef void (*mlsrv_TPCgenericDevice_OnDistributingChange_cb)(void* context, mlsrv_TPCgenericDevice* arg0);
@@ -667,6 +988,7 @@ typedef void (*mlsrv_TPCgenericDevice_OnStatus_cb)(void* context, mlsrv_TPCgener
 typedef void (*mlsrv_TPCgenericDevice_OnKey_cb)(void* context, mlsrv_TPCgenericDevice* arg0, uint8_t arg1, uint8_t arg2, uint8_t arg3, uint8_t arg4);
 typedef void (*mlsrv_TPCgenericDevice_OnSelect_cb)(void* context, mlsrv_TPCgenericDevice* arg0, int arg1);
 typedef void (*mlsrv_TPCgenericDevice_OnDeactivatedByStandby_cb)(void* context, mlsrv_TPCgenericDevice* arg0);
+MLSRV_API void mlsrv_TPCgenericDevice_Destroy(mlsrv_TPCgenericDevice* self);
 MLSRV_API void mlsrv_TPCgenericDevice_UpdateState(mlsrv_TPCgenericDevice* self);
 MLSRV_API void mlsrv_TPCgenericDevice_BroadcastStatus(mlsrv_TPCgenericDevice* self, uint8_t kind);
 MLSRV_API void mlsrv_TPCgenericDevice_DoStatus(mlsrv_TPCgenericDevice* self);
@@ -744,24 +1066,44 @@ MLSRV_API int mlsrv_TPCgenericDevice_get_IsActive(mlsrv_TPCgenericDevice* self);
 MLSRV_API uint8_t mlsrv_TPCgenericDevice_get_SpeakerMode(mlsrv_TPCgenericDevice* self);
 
 /* ---- TPCsoundDevice : TPCgenericDevice (PCsysDev) ---- */
+MLSRV_API mlsrv_TPCsoundDevice* mlsrv_TPCsoundDevice_Create(mlsrv_TMLsystem* system, mlsrv_TMLserverSettings* registry);
+MLSRV_API void mlsrv_TPCsoundDevice_Destroy(mlsrv_TPCsoundDevice* self);
 
 /* ---- TPCcdDevice : TPCgenericDevice (PCsysDev) ---- */
+MLSRV_API mlsrv_TPCcdDevice* mlsrv_TPCcdDevice_Create(mlsrv_TMLsystem* system, mlsrv_TMLserverSettings* registry);
+MLSRV_API void mlsrv_TPCcdDevice_Destroy(mlsrv_TPCcdDevice* self);
 
 /* ---- TPCtvDevice : TPCgenericDevice (PCsysDev) ---- */
+MLSRV_API mlsrv_TPCtvDevice* mlsrv_TPCtvDevice_Create(mlsrv_TMLsystem* system, mlsrv_TMLserverSettings* registry);
+MLSRV_API void mlsrv_TPCtvDevice_Destroy(mlsrv_TPCtvDevice* self);
 
 /* ---- TPCmusicDevice : TPCgenericDevice (PCsysDev) ---- */
+MLSRV_API mlsrv_TPCmusicDevice* mlsrv_TPCmusicDevice_Create(mlsrv_TMLsystem* system, mlsrv_TMLserverSettings* registry);
+MLSRV_API void mlsrv_TPCmusicDevice_Destroy(mlsrv_TPCmusicDevice* self);
 
 /* ---- TPCnavigatorDevice : TPCgenericDevice (PCsysDev) ---- */
+MLSRV_API mlsrv_TPCnavigatorDevice* mlsrv_TPCnavigatorDevice_Create(mlsrv_TMLsystem* system, mlsrv_TMLserverSettings* registry);
+MLSRV_API void mlsrv_TPCnavigatorDevice_Destroy(mlsrv_TPCnavigatorDevice* self);
 
 /* ---- TPCPhotoDevice : TPCgenericDevice (PCsysDev) ---- */
+MLSRV_API mlsrv_TPCPhotoDevice* mlsrv_TPCPhotoDevice_Create(mlsrv_TMLsystem* system, mlsrv_TMLserverSettings* registry);
+MLSRV_API void mlsrv_TPCPhotoDevice_Destroy(mlsrv_TPCPhotoDevice* self);
 
 /* ---- TPCWebDevice : TPCgenericDevice (PCsysDev) ---- */
+MLSRV_API mlsrv_TPCWebDevice* mlsrv_TPCWebDevice_Create(mlsrv_TMLsystem* system, mlsrv_TMLserverSettings* registry);
+MLSRV_API void mlsrv_TPCWebDevice_Destroy(mlsrv_TPCWebDevice* self);
 
 /* ---- TPCVideoDevice : TPCgenericDevice (PCsysDev) ---- */
+MLSRV_API mlsrv_TPCVideoDevice* mlsrv_TPCVideoDevice_Create(mlsrv_TMLsystem* system, mlsrv_TMLserverSettings* registry);
+MLSRV_API void mlsrv_TPCVideoDevice_Destroy(mlsrv_TPCVideoDevice* self);
 
 /* ---- TPCradioDevice : TPCgenericDevice (PCsysDev) ---- */
+MLSRV_API mlsrv_TPCradioDevice* mlsrv_TPCradioDevice_Create(mlsrv_TMLsystem* system, mlsrv_TMLserverSettings* registry);
+MLSRV_API void mlsrv_TPCradioDevice_Destroy(mlsrv_TPCradioDevice* self);
 
 /* ---- TPCdvdDevice : TPCgenericDevice (PCsysDev) ---- */
+MLSRV_API mlsrv_TPCdvdDevice* mlsrv_TPCdvdDevice_Create(mlsrv_TMLsystem* system, mlsrv_TMLserverSettings* registry);
+MLSRV_API void mlsrv_TPCdvdDevice_Destroy(mlsrv_TPCdvdDevice* self);
 
 /* ---- TPCsources : TMLServerBaseComponentWithState (PCsrc) ---- */
 typedef void (*mlsrv_TPCsources_OnDeviceChange_cb)(void* context, mlsrv_TPCgenericDevice* arg0);
@@ -771,6 +1113,8 @@ typedef void (*mlsrv_TPCsources_OnReselect_cb)(void* context, mlsrv_TPCgenericDe
 typedef void (*mlsrv_TPCsources_OnReactivateFromML_cb)(void* context, mlsrv_TPCgenericDevice* arg0);
 typedef void (*mlsrv_TPCsources_OnKeyDenied_cb)(void* context, mlsrv_TPCgenericDevice* arg0);
 typedef void (*mlsrv_TPCsources_OnAfterDeviceChange_cb)(void* context, mlsrv_TPCgenericDevice* arg0);
+MLSRV_API mlsrv_TPCsources* mlsrv_TPCsources_Create(int debug, mlsrv_TMLsystem* system, int localTvAvailable, int withSl, mlsrv_TMLserverSettings* registry);
+MLSRV_API void mlsrv_TPCsources_Destroy(mlsrv_TPCsources* self);
 MLSRV_API mlsrv_TMLServerBaseComponentWithState* mlsrv_TPCsources_BusyHandler(mlsrv_TPCsources* self);
 MLSRV_API uint8_t mlsrv_TPCsources_BusyState(mlsrv_TPCsources* self);
 MLSRV_API uint8_t mlsrv_TPCsources_SourceOfLocallySelected(mlsrv_TPCsources* self);
@@ -790,7 +1134,6 @@ MLSRV_API void mlsrv_TPCsources_OnReselect(mlsrv_TPCsources* self, mlsrv_TPCsour
 MLSRV_API void mlsrv_TPCsources_OnReactivateFromML(mlsrv_TPCsources* self, mlsrv_TPCsources_OnReactivateFromML_cb callback, void* context);
 MLSRV_API void mlsrv_TPCsources_OnKeyDenied(mlsrv_TPCsources* self, mlsrv_TPCsources_OnKeyDenied_cb callback, void* context);
 MLSRV_API void mlsrv_TPCsources_OnAfterDeviceChange(mlsrv_TPCsources* self, mlsrv_TPCsources_OnAfterDeviceChange_cb callback, void* context);
-MLSRV_API int32_t mlsrv_TPCsources_get_SystemConfiguration(mlsrv_TPCsources* self);
 MLSRV_API int mlsrv_TPCsources_get_WithSl(mlsrv_TPCsources* self);
 MLSRV_API mlsrv_TPCMLmaster* mlsrv_TPCsources_get_AudioMaster(mlsrv_TPCsources* self);
 MLSRV_API mlsrv_TPCMLmaster* mlsrv_TPCsources_get_VideoMaster(mlsrv_TPCsources* self);
@@ -811,6 +1154,8 @@ MLSRV_API int mlsrv_TPCsources_get_AnyLocallySelected(mlsrv_TPCsources* self);
 
 /* ---- TPCMLmaster : TMLServerBaseComponentWithState (PCsrc) ---- */
 typedef void (*mlsrv_TPCMLmaster_OnKeyDenied_cb)(void* context, mlsrv_TPCgenericDevice* arg0);
+MLSRV_API mlsrv_TPCMLmaster* mlsrv_TPCMLmaster_Create(mlsrv_TPCsources* owner, int debug, mlsrv_TMLsystem* system, uint8_t node);
+MLSRV_API void mlsrv_TPCMLmaster_Destroy(mlsrv_TPCMLmaster* self);
 MLSRV_API int mlsrv_TPCMLmaster_Administers(mlsrv_TPCMLmaster* self, uint8_t source);
 MLSRV_API void mlsrv_TPCMLmaster_AddDevice(mlsrv_TPCMLmaster* self, mlsrv_TPCgenericDevice* device);
 MLSRV_API void mlsrv_TPCMLmaster_StopAll(mlsrv_TPCMLmaster* self);
@@ -834,6 +1179,8 @@ MLSRV_API void mlsrv_TPCMLmaster_set_TimeoutDisconListeners(mlsrv_TPCMLmaster* s
 
 /* ---- TPCSLhandler : TMLServerBaseComponentWithState (PCsrc) ---- */
 typedef void (*mlsrv_TPCSLhandler_OnKeyDenied_cb)(void* context, mlsrv_TPCgenericDevice* arg0);
+MLSRV_API mlsrv_TPCSLhandler* mlsrv_TPCSLhandler_Create(mlsrv_TPCsources* owner, mlsrv_TMLsystem* system, mlsrv_TMLserverSettings* registry);
+MLSRV_API void mlsrv_TPCSLhandler_Destroy(mlsrv_TPCSLhandler* self);
 MLSRV_API void mlsrv_TPCSLhandler_ReadScreenSettings(mlsrv_TPCSLhandler* self);
 MLSRV_API int mlsrv_TPCSLhandler_Administers(mlsrv_TPCSLhandler* self, uint8_t source);
 MLSRV_API void mlsrv_TPCSLhandler_AddDevice(mlsrv_TPCSLhandler* self, mlsrv_TPCgenericDevice* device);
@@ -859,6 +1206,8 @@ typedef void (*mlsrv_TBOaudio_OnSpeakerMute_cb)(void* context, mlsrv_Object* arg
 typedef void (*mlsrv_TBOaudio_OnHeadphoneMuteChange_cb)(void* context, mlsrv_Object* arg0, int arg1);
 typedef void (*mlsrv_TBOaudio_OnVolume_cb)(void* context, mlsrv_Object* arg0);
 typedef void (*mlsrv_TBOaudio_OnSpeakerVolume_cb)(void* context, mlsrv_Object* arg0);
+MLSRV_API mlsrv_TBOaudio* mlsrv_TBOaudio_Create(mlsrv_TMLsystem* system, mlsrv_TMLserverSettings* registry);
+MLSRV_API void mlsrv_TBOaudio_Destroy(mlsrv_TBOaudio* self);
 MLSRV_API void mlsrv_TBOaudio_SetVersion(mlsrv_TBOaudio* self, int version);
 MLSRV_API int mlsrv_TBOaudio_IsAdjusting(mlsrv_TBOaudio* self);
 MLSRV_API void mlsrv_TBOaudio_SetDisplayText(mlsrv_TBOaudio* self, const char* text);
@@ -935,6 +1284,8 @@ MLSRV_API int32_t mlsrv_TBOaudio_get_DisplayTimeout(mlsrv_TBOaudio* self);
 MLSRV_API void mlsrv_TBOaudio_set_DisplayTimeout(mlsrv_TBOaudio* self, int32_t value);
 
 /* ---- TPLmsgCtr (PLmsgCtr) ---- */
+MLSRV_API mlsrv_TPLmsgCtr* mlsrv_TPLmsgCtr_Create(mlsrv_TMLserverAdmin* owner, mlsrv_TBOaudio* audio, mlsrv_TPCsources* pcSources, mlsrv_TMLcentralSources* central, mlsrv_TMLserverSettings* registry);
+MLSRV_API void mlsrv_TPLmsgCtr_Destroy(mlsrv_TPLmsgCtr* self);
 MLSRV_API void mlsrv_TPLmsgCtr_AddBits(mlsrv_TPLmsgCtr* self, uint8_t value, uint8_t count);
 MLSRV_API void mlsrv_TPLmsgCtr_Clear(mlsrv_TPLmsgCtr* self);
 MLSRV_API uint8_t mlsrv_TPLmsgCtr_VolToPL(uint8_t volume);

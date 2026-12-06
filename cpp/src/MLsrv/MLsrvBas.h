@@ -339,6 +339,12 @@ public:
     /// <summary>VMT +0x08, 0x41c5c10 (DWriteLn): only when debug is on; "[Ticks: ]Name: Text" to OnDebug, otherwise OutputDebugString.</summary>
     virtual void DWriteLn(const std::string& text);
 
+    /// <summary>
+    /// Destructor (VMT −4), 0x41c5bd4: only TObject.Destroy, nothing of its own. C++ port: the Delphi destructor body;
+    /// the memory is released by the owner (delete).
+    /// </summary>
+    virtual void Destroy() {}
+
 protected:
     void Name(const std::string& value) { FName = value; }
 

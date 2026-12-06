@@ -12,12 +12,12 @@ brew install libusb
 
 ## Run
 
-`BeoPort.Cli` downloads, in the folder you unpacked:
+`MLsrv.Cpp` downloads, in the folder you unpacked:
 
 ```bash
 xattr -dr com.apple.quarantine .
-chmod +x BeoPort.Cli
-./BeoPort.Cli
+chmod +x beoport-cli
+./beoport-cli
 ```
 
 The first line removes the download mark; the program is not signed, so macOS would block it otherwise. `/help` lists the commands. No .NET runtime is needed.

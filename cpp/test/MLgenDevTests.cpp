@@ -15,6 +15,7 @@
 
 using namespace mlsrv;
 using MLsystemTests::MasterAnswer;
+using MLsystemTests::Queue;
 using testrunner::FromHex;
 using testrunner::Hex;
 using testrunner::Last;
@@ -286,10 +287,11 @@ TEST(MLgenDevTests, SendNumber_Digits)
     radio.SendNumber(105);
     // The first key press (1) is already running and waiting for the key, 0 and 5 wait at the stack.
     CHECK_EQ((std::pair<int, int>(4, 1)), StateOf(radio));
-    std::vector<int> digits;
-    for (const auto& record : s.Rig.Stack.Queue())
-        digits.push_back(record.P2);
-    CHECK_EQ((std::vector<int>{0, 5}), digits);
+    // GetText shows the two waiting SourceControl requests (the digit P2 is not part of the text for a device).
+    const auto queue = Queue(s.Rig.Stack);
+    CHECK_EQ(2u, queue.size());
+    for (const auto& line : queue)
+        CHECK(line.find("SourceControl") != std::string::npos);
     CHECK_EQ(5, radio.LastDigit());
 }
 

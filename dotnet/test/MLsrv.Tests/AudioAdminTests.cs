@@ -330,4 +330,25 @@ public class AudioAdminTests
 
     [Fact]
     public void ProxyOptionData_NoneOutsideRange() => Assert.Null(TUSBMLproxy.OptionData(0));
+
+    private static TTimer TimerOf(object owner, string field) =>
+        (TTimer)owner.GetType().GetField(field, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .GetValue(owner)!;
+
+    // Destructor 0x421029c and the destructors of the sub-objects: the timers are freed (switched off), the lists emptied.
+    [Fact]
+    public void Dispose_FreesTheSubObjects()
+    {
+        var admin = new TMLserverAdmin(false, false, true, true, 500, 1, 0x29, true, false, 4, 1, 0, false, true, new TMLserverSettings());
+        var clock = TimerOf(admin.MLsystem.AutoClock!, "timer");
+        var activeSource = TimerOf(admin.CentralSources.ListenIn, "activeSourceTimer");
+        activeSource.Enabled = true;
+        Assert.True(clock.Enabled);
+
+        admin.Dispose();
+
+        Assert.False(clock.Enabled);
+        Assert.False(activeSource.Enabled);
+        Assert.Empty(admin.StateStack.Queue());
+    }
 }

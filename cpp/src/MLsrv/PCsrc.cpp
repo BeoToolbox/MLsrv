@@ -127,6 +127,25 @@ TPCsources::TPCsources(bool debug, TMLsystem* system, bool localTvAvailable, boo
     }
 }
 
+void TPCsources::Destroy()
+{
+    if (FSLhandler)
+        FSLhandler->Destroy();
+    if (FVideoMaster)
+        FVideoMaster->Destroy();
+    if (FAudioMaster)
+        FAudioMaster->Destroy();
+    if (FDvd)
+        FDvd->Destroy();
+    FRadio->Destroy();
+    FMusic->Destroy();
+    if (FTv)
+        FTv->Destroy();
+    FCd->Destroy();
+    FSound->Destroy();
+    devices.clear();
+}
+
 TPCsources::~TPCsources() = default;
 
 void TPCsources::ChangeCd()
@@ -145,11 +164,6 @@ void TPCsources::AddTo(TPCSLhandler* handler, TPCgenericDevice* device)
 {
     if (device != nullptr)
         handler->AddDevice(device);
-}
-
-int TPCsources::SystemConfiguration() const
-{
-    return system->SystemConfiguration();
 }
 
 void TPCsources::ResetState()
@@ -456,6 +470,13 @@ TPCMLmaster::TPCMLmaster(TPCsources* owner, bool debug, TMLsystem* system, uint8
     disconnectTimer.Interval(2000);
     disconnectTimer.Enabled(false);
     disconnectTimer.OnTimer([this] { OnDisconnectTimer(); });
+}
+
+void TPCMLmaster::Destroy()
+{
+    devices.clear();
+    disconnectTimer.Enabled(false);
+    usuTimer.Enabled(false);
 }
 
 void TPCMLmaster::SetState(uint8_t state, uint8_t subState)
@@ -1241,6 +1262,11 @@ TPCSLhandler::TPCSLhandler(TPCsources* owner, TMLsystem* system, TMLserverSettin
 {
     FNode = 0xC2;
     ReadScreenSettings();
+}
+
+void TPCSLhandler::Destroy()
+{
+    devices.clear();
 }
 
 void TPCSLhandler::ReadScreenSettings()

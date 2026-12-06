@@ -4,13 +4,13 @@
 
 | File | What it is |
 |---|---|
-| `MLsrvControl.dll` | High level: one class, `TMLserverControl` (play, number, standby, volume, …), owns the box thread |
-| `MLsrv.dll` | Low level: the 1:1 rebuild of the Masterlink units of the original `BeoIpcML.exe` |
+| `MLsrvControl.Net.dll` | High level: one class, `TMLserverControl` (play, number, standby, volume, …), owns the box thread |
+| `MLsrv.Net.dll` | Low level: the 1:1 rebuild of the Masterlink units of the original `BeoIpcML.exe` |
 | `LibUsbDotNet*.dll` | USB access (WinUSB on Windows, libusb elsewhere) |
 
 ## Use
 
-Reference `MLsrvControl.dll` and `MLsrv.dll` in your project, and add `PackageReference LibUsbDotNet` with the version that is in this zip, because a loose DLL does not bring its dependencies.
+Reference `MLsrvControl.Net.dll` and `MLsrv.Net.dll` in your project, and add `PackageReference LibUsbDotNet` with the version that is in this zip, because a loose DLL does not bring its dependencies.
 
 ```csharp
 using MLsrv;
